@@ -38,8 +38,10 @@ describe('CLI subprocess contracts', () => {
     expect(first.status).toBe(0);
     expect(first.json).toMatchObject({ schemaVersion: 1, stage: 'project', outcome: 'created' });
     const second = run(['init']);
-    expect(second.status).toBe(2);
-    expect(second.json.error.message).toContain('EEXIST');
+    expect(second.status).toBe(5);
+    expect(second.json).toMatchObject({ outcome: 'invalid', error: { code: 'invalid-usage' } });
+    expect(second.json.error.message).toContain('already exists');
+    expect(run(['init', '--force']).status).toBe(0);
     const typo = run(['compile', '--ovewrite-spec']);
     expect(typo.status).toBe(2);
     expect(typo.json.error.message).toContain('unknown option');

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { findProjectConfig, loadProjectConfig } from '../src/project.js';
+import { findProjectConfig, loadProjectConfig, ProjectConfigError } from '../src/project.js';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -78,5 +78,67 @@ describe('project config', () => {
     const root = project();
     fs.writeFileSync(path.join(root, 'sitelooper.config.json'), JSON.stringify({ verificationRuns: 0 }));
     expect(() => loadProjectConfig(root)).toThrow(/verificationRuns must be a positive integer/);
+  });
+
+  describe('isolation and vars forms', () => {
+    function load(config: object) {
+      const root = project();
+      fs.writeFileSync(path.join(root, 'sitelooper.config.json'), JSON.stringify(config));
+      return () => loadProjectConfig(root);
+    }
+
+    it('isolation "fixtures" derives fixtureIsolation', () => {
+      const cfg = load({ isolation: 'fixtures' })();
+      expect(cfg.fixtureIsolation).toBe(true);
+      expect(cfg.resetCommand).toBeUndefined();
+    });
+
+    it('isolation { reset } derives resetCommand', () => {
+      const cfg = load({ isolation: { reset: 'npm run reset:e2e' } })();
+      expect(cfg.resetCommand).toBe('npm run reset:e2e');
+      expect(cfg.fixtureIsolation).toBeUndefined();
+    });
+
+    it('legacy resetCommand and fixtureIsolation still work, and agreeing duplicates are fine', () => {
+      expect(load({ resetCommand: 'x' })().resetCommand).toBe('x');
+      expect(load({ fixtureIsolation: true })().fixtureIsolation).toBe(true);
+      expect(load({ isolation: 'fixtures', fixtureIsolation: true })().fixtureIsolation).toBe(true);
+      expect(load({ isolation: { reset: 'x' }, resetCommand: 'x' })().resetCommand).toBe('x');
+    });
+
+    it('conflicting isolation forms are a ProjectConfigError', () => {
+      for (const config of [
+        { isolation: 'fixtures', resetCommand: 'x' },
+        { isolation: 'fixtures', fixtureIsolation: false },
+        { isolation: { reset: 'x' }, resetCommand: 'y' },
+        { isolation: { reset: 'x' }, fixtureIsolation: true },
+      ]) {
+        const fn = load(config);
+        expect(fn).toThrow(ProjectConfigError);
+        expect(fn).toThrow(/conflicts/);
+      }
+    });
+
+    it('rejects malformed isolation', () => {
+      expect(load({ isolation: 'reset' })).toThrow(/isolation must be/);
+      expect(load({ isolation: { reset: '' } })).toThrow(/isolation.reset/);
+      expect(load({ isolation: { reset: 'x', other: 1 } })).toThrow(/only "reset"/);
+    });
+
+    it('vars accept strings and { value, required } and merge into requiredVars', () => {
+      const cfg = load({
+        requiredVars: ['a'],
+        vars: { plain: 'p', both: { value: 'v', required: true }, onlyReq: { required: true }, onlyVal: { value: 'w' }, no: { required: false } },
+      })();
+      expect(cfg.vars).toEqual({ plain: 'p', both: 'v', onlyVal: 'w' });
+      expect(cfg.requiredVars).toEqual(['a', 'both', 'onlyReq']);
+    });
+
+    it('rejects malformed vars entries', () => {
+      expect(load({ vars: { a: 3 } })).toThrow(/vars.a must be a string or an object/);
+      expect(load({ vars: { a: { value: 3 } } })).toThrow(/vars.a.value/);
+      expect(load({ vars: { a: { required: 'yes' } } })).toThrow(/vars.a.required/);
+      expect(load({ vars: { a: { nope: 1 } } })).toThrow(/unknown key/);
+    });
   });
 });
