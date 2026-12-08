@@ -319,10 +319,14 @@ describe('cli wiring (source level: importing src/cli.ts runs main())', () => {
   });
 
   it('documents --style on compile, build and rerecord, and the readable repair', () => {
-    expect(cli).toMatch(/compile <flow-or-bundle> [^\n]*\[--style readable\|runtime\]/);
-    expect(cli).toMatch(/build <flow-or-bundle> [^\n]*\[--style readable\|runtime\]/);
-    expect(cli).toMatch(/\[--runs N\] \[--var k=v\] \[--reset-cmd "<command>"\] \[--style readable\|runtime\]/);
-    expect(cli).toContain('On a readable spec, repair runs the spec once');
+    // Help moved out of cli.ts into src/cli/help.ts (0.9.0).
+    const help = fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
+    const entry = (name: string) => {
+      const start = help.indexOf(`  ${name}: {`);
+      return help.slice(start, help.indexOf('\n  },', start));
+    };
+    for (const name of ['compile', 'build', 'rerecord']) expect(entry(name)).toContain('--style readable|runtime');
+    expect(entry('repair')).toContain('On a readable spec it re-records the step it fails at');
   });
 
   it('every compiling command shares the style options, and build/converge/repair compile through them', () => {
