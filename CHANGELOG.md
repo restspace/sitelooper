@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### dx-a2
+- `sitelooper do --output <key>` (repeatable, or `--output a,b`) declares stable output names. The
+  agent is told to report exactly those keys, a report that leaves one out is asked once and then
+  fails the `do` (status `failure`, naming the key), and the flow step records `declaredOutputs`.
+  The post-session relabel pass never renames a declared key. Keys must match `^[a-z][a-z0-9_]*$`,
+  must not name a credential, and must be unique within a session: anything else exits 5
+  (`invalid-usage`), checked before a daemon starts. `fail()` gained code 5.
+- Compile: when a flow declares outputs, the typed `Outputs` / `OutputKey` hold only the declared
+  keys, unprefixed, and every other value goes to `observed` (`Record<string, string | undefined>`,
+  keyed `<stepId>.<output>`). Steps pass the step-keyed map as `StepOutputs`; `publicOutputs(run)`
+  builds the public object. Both styles. A flow with no declarations keeps today's typing.
+- Credentials never become outputs, observed values or `SITELOOPER_SPEC_OUTPUTS` entries: keys
+  matching `pass(word)?|secret|token|otp|totp|api[_-]?key|credential` and values equal to a
+  credential marker or a credential variable are dropped at compile time, and the generated file
+  removes them at run time (`credentialFree`, values equal to the resolved environment inputs).
+- Runtime-style specs stop pinning the recorded origin: recorded URLs on the recording's origin
+  (gotos, URL checks, preconditions, `stayOnOrigin`, probes, url-valued params) are read against
+  `RUN_ORIGIN`, set from the URL the run starts on (`SITELOOPER_TARGET_URL`, else Playwright
+  `baseURL`, else `RECORDED_ORIGIN`). URLs on other origins stay absolute; the FLOW data is unchanged.
+
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the
   clean runs, the compiled spec is run again with one gesture withheld per run, and each of those

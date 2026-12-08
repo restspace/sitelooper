@@ -247,10 +247,9 @@ defaults, and CLI flags override them. Never put credentials in this file.
 }
 ```
 
-`targetUrl` may be relative to Playwright's `baseURL`. A runtime-style spec still expects the
-origin it was recorded on: `SITELOOPER_TARGET_URL` moves only its first page load, and its URL checks
-compare the origin exactly. So record on the origin your CI serves, or use `--style readable`,
-whose URLs are relative. `fixtureIsolation: true` replaces the
+`targetUrl` may be relative to Playwright's `baseURL`. Both styles resolve the URLs they recorded
+on the recording's origin against the origin the run starts on (`SITELOOPER_TARGET_URL`, else
+`baseURL`), so a spec recorded on one host and port runs on another. `fixtureIsolation: true` replaces the
 reset command. `flow export` bundles a flow with its pinned procedures so that another machine can
 compile it. Commit the bundle, the config and the generated files.
 

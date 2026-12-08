@@ -54,6 +54,8 @@ export async function runFlow(page: Page, vars: Vars, options: RunOptions = {}):
   console.log('[sitelooper step] 03-verify');
   await test.step('04-assert: the page of the asset \'{{runid}} E2E Laptop\' shows it is checked out to E2E Assignee', () => step04Assert(page, ctx));
   console.log('[sitelooper step] 04-assert');
+  const secrets = new Set<string>(Object.values(ctx.env).map((v) => String(v).trim()).filter(Boolean));
+  for (const key of Object.keys(ctx.outputs)) if (/pass(word)?|secret|token|otp|totp|api[_-]?key|credential/i.test(key.slice(key.indexOf('.') + 1)) || secrets.has(ctx.outputs[key].trim())) delete ctx.outputs[key];
   return ctx.outputs;
 }
 

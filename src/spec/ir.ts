@@ -12,6 +12,7 @@ import type { SiteFacts } from '../execution/facts.js';
 import { originOf } from '../execution/url.js';
 import path from 'node:path';
 import { SiteFactStore, siteFactStore } from '../skills/facts.js';
+import { isCredentialOutput } from './outputs.js';
 
 /**
  * The intermediate representation a compiled spec carries.
@@ -79,8 +80,15 @@ export interface SpecStep {
   instruction: string;
   /** slot -> value; values may be literals, "{{var}}" or "{{stepId.output}}" refs (FlowStep.params). */
   params: Record<string, string>;
-  /** FlowStep.outputs. */
+  /** FlowStep.outputs, less any credential-like output (spec/outputs.ts isCredentialOutput). */
   outputs: string[];
+  /**
+   * FlowStep.declaredOutputs: the keys the caller declared for this step
+   * (`sitelooper do --output <key>`). When any step of a flow has them, the
+   * emitted `Outputs` type carries only declared keys, unprefixed, and the
+   * rest under `observed` (spec/outputs.ts). Absent when none were declared.
+   */
+  declaredOutputs?: string[];
   /** The converged procedure: the skill's segments in seq order; empty when the step has no skill. */
   segments: SpecSegment[];
   /** FlowStep.urlRoutes: url outputs minted from a url the step visited but did not end on, with their routes (fwgh14). */
@@ -692,7 +700,9 @@ export function flowToSpec(
       id: step.id,
       instruction: step.instruction,
       params,
-      outputs: step.outputs ?? [],
+      // A credential is never an output, whatever the recording called it or reported (item 6a).
+      outputs: (step.outputs ?? []).filter((o) => !isCredentialOutput(o, step.recorded?.[o])),
+      ...(step.declaredOutputs?.length ? { declaredOutputs: step.declaredOutputs.filter((o) => !isCredentialOutput(o)) } : {}),
       segments,
       ...(step.urlRoutes && Object.keys(step.urlRoutes).length ? { urlRoutes: step.urlRoutes } : {}),
       ...(step.kind ? { kind: step.kind } : {}),

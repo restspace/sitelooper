@@ -47,6 +47,8 @@ import { consumedReportedOutputs, recordedStandIn } from '../skills/flow.js';
 import { candidateSources, matcherSource, observationSources, stringSource } from './locators.js';
 import { commitIndex, unmeasuredPreconditionDiagnostic, type SpecFlow, type SpecSegment, type SpecStep } from './ir.js';
 import { diagnosticNote, formatDiagnostic, type Diagnostic } from './diagnostics.js';
+import { CREDENTIAL_KEY_RE, declaredOutputTypeLines, declaredOutputsOf, declaredSourceLiteral, outputLeaf } from './outputs.js';
+import { RUN_ORIGIN, rebasableOrigin, rebaseRecordedOrigin, relativeToOrigin, runOriginLines } from './emit-origin.js';
 
 export interface EmitOptions {
   /** Tier 2, no runtime. The only tier this module emits. */
@@ -311,6 +313,27 @@ const HELPERS: { token: string; source: string[] }[] = [
       "    await test.info().attach('outputs', { body, contentType: 'application/json' });",
       '  } catch {',
       '    // Not inside a Playwright test (a caller driving runFlow itself): the file, if asked for, is the record.',
+      '  }',
+      '}',
+    ],
+  },
+  {
+    token: 'credentialFree(',
+    source: [
+      '/** An output key that names a credential (spec/outputs.ts CREDENTIAL_KEY_RE). */',
+      `const CREDENTIAL_OUTPUT_KEY = ${CREDENTIAL_KEY_RE.toString()};`,
+      '/**',
+      " * Take every credential out of the run's outputs before anything publishes them: a",
+      ' * value whose key names a credential, or that equals the resolved value of an',
+      ' * environment input or one-time code this flow uses. Runs after the last step, so',
+      ' * no step loses a value it was handed.',
+      ' */',
+      'function credentialFree(run: FlowRun, secrets: readonly (string | undefined)[]): void {',
+      '  const known = new Set(secrets.map((s) => s?.trim()).filter((s): s is string => Boolean(s)));',
+      '  const outputs = run.outputs as Record<string, string | undefined>;',
+      '  for (const key of Object.keys(outputs)) {',
+      '    const value = outputs[key];',
+      "    if (CREDENTIAL_OUTPUT_KEY.test(key.slice(key.indexOf('.') + 1)) || (typeof value === 'string' && known.has(value.trim()))) delete outputs[key];",
       '  }',
       '}',
     ],
@@ -1691,6 +1714,8 @@ function recipesHelper(spec: SpecFlow): { token: string; source: string[] } {
  * src/execution/facts.ts, `originOf` the embedded url.ts.
  */
 function factsHelper(spec: SpecFlow): { token: string; source: string[] } {
+  // A rebased run (emit-origin.ts) reads the recorded origin's facts on RUN_ORIGIN.
+  const at = rebasableOrigin(spec.origin) ? `(originOf(url) === ${RUN_ORIGIN} ? RECORDED_ORIGIN : originOf(url))` : 'originOf(url)';
   return {
     token: 'siteFactsAt',
     source: [
@@ -1699,7 +1724,7 @@ function factsHelper(spec: SpecFlow): { token: string; source: string[] } {
       ' * compile time. Compile-time state: recompile to refresh it.',
       ' */',
       `const FACTS: SiteFacts[] = ${JSON.stringify(spec.facts ?? [])};`,
-      "const siteFactsAt = (url: string): SiteFacts => FACTS.find((f) => f.origin === originOf(url)) ?? emptyFacts(originOf(url) ?? '');",
+      `const siteFactsAt = (url: string): SiteFacts => FACTS.find((f) => f.origin === ${at}) ?? emptyFacts(originOf(url) ?? '');`,
     ],
   };
 }
@@ -4942,6 +4967,18 @@ function outputKeys(spec: SpecFlow, urlRefs: Map<string, string[]>): string[] {
   return [...keys].sort();
 }
 
+/**
+ * Whether the file scrubs credentials from its outputs at the end of a run
+ * (`credentialFree`): it reads an environment input, or a step can publish a
+ * value under a credential-like key. Neither: there is nothing to scrub, and
+ * the file does not carry the helper.
+ */
+function scrubsCredentials(spec: SpecFlow, envInputs: readonly string[]): boolean {
+  if (envInputs.length) return true;
+  const named = (steps: SkillStep[]): boolean => steps.some((st) => (st.label !== undefined && CREDENTIAL_KEY_RE.test(st.label)) || (st.body?.length ? named(st.body) : false));
+  return spec.steps.some((step) => step.outputs.some((o) => CREDENTIAL_KEY_RE.test(o)) || step.segments.some((seg) => named(seg.steps) || Object.keys(seg.report?.values ?? {}).some((k) => CREDENTIAL_KEY_RE.test(k))));
+}
+
 /** Environment-backed inputs named anywhere in the self-contained procedure. */
 function requiredEnvNames(spec: SpecFlow): string[] {
   const names = new Set<string>();
@@ -5071,7 +5108,19 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
   // and `neededHelpers` decides what the file carries by what its text names.
   // Computed after the bodies because a call site's slot list is what the body
   // collected.
-  const calls = bodies.map((b) => callArgs(b.step, b.slots, vars, warnings, spec, diagnostics));
+  const callsAsRecorded = bodies.map((b) => callArgs(b.step, b.slots, vars, warnings, spec, diagnostics));
+  // Recorded urls on the recorded origin read the run's origin (emit-origin.ts, item 6a).
+  const rebasing = rebasableOrigin(spec.origin);
+  if (rebasing) for (const b of bodies) b.lines = b.lines.map((line) => rebaseRecordedOrigin(line, spec.origin));
+  const calls = rebasing ? callsAsRecorded.map((c) => rebaseRecordedOrigin(c, spec.origin)) : callsAsRecorded;
+  // Declared outputs (`do --output`): the public Outputs carry only those, unprefixed (spec/outputs.ts).
+  const declaredOutputs = declaredOutputsOf(spec);
+  // A credential is never an output (spec/outputs.ts): its key is published between steps
+  // (StepOutputs) but never typed in Outputs, and credentialFree removes it before the run returns.
+  const publicKeys = knownOutputs.filter((k) => !CREDENTIAL_KEY_RE.test(outputLeaf(k)));
+  const splitTypes = declaredOutputs.length > 0 || publicKeys.length < knownOutputs.length;
+  const stepOutputs = splitTypes ? 'StepOutputs' : 'Outputs';
+  const scrubbing = scrubsCredentials(spec, envInputs);
   const body = [...bodies.flatMap((b) => b.lines), ...calls].join('\n');
   // runFlow judges the browser it is handed (profileMismatch, readLiveBrowser);
   // named here because runFlow is written after the helper scan.
@@ -5086,7 +5135,7 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
   const probing = body.includes('noteProbe(');
   // publishOutputs (3b) is named unconditionally: runFlow's finally calls it.
   const helpers = neededHelpers(
-    [body, 'profileMismatch(', 'readLiveBrowser(', 'GOTO_TIMEOUT_MS', 'pageTraffic(', 'startPageSettled(', 'siteFactsAt', 'publishOutputs(', ...(probing ? ['runProbes('] : [])].join('\n'),
+    [body, 'profileMismatch(', 'readLiveBrowser(', 'GOTO_TIMEOUT_MS', 'pageTraffic(', 'startPageSettled(', 'siteFactsAt', 'publishOutputs(', ...(probing ? ['runProbes('] : []), ...(scrubbing ? ['credentialFree(', ...(flowNamesTotp ? ['totpCode('] : [])] : [])].join('\n'),
     [recipesHelper(spec), factsHelper(spec)],
   );
 
@@ -5119,12 +5168,28 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
       : []),
     '',
     `export type Vars = ${spec.vars.length ? `{ ${spec.vars.map((v) => `${key(v)}: string`).join('; ')} }` : 'Record<string, never>'};`,
-    `export type OutputKey = ${knownOutputs.length ? knownOutputs.map(q).join(' | ') : 'never'};`,
-    '/** Known values the steps can read back, keyed "<stepId>.<output>". */',
-    'export type Outputs = Partial<Record<OutputKey, string>>;',
+    ...(splitTypes
+      ? [
+          `export type StepOutputKey = ${knownOutputs.length ? knownOutputs.map(q).join(' | ') : 'never'};`,
+          '/** Every value the steps can read back, keyed "<stepId>.<output>": what steps hand each other. */',
+          'export type StepOutputs = Partial<Record<StepOutputKey, string>>;',
+        ]
+      : []),
+    ...(declaredOutputs.length
+      ? [
+          ...declaredOutputTypeLines(declaredOutputs),
+          '/** Where each declared output is read from: the step that declared it. */',
+          `export const DECLARED_OUTPUTS = ${declaredSourceLiteral(declaredOutputs)} as const;`,
+        ]
+      : [
+          `export type OutputKey = ${publicKeys.length ? publicKeys.map(q).join(' | ') : 'never'};`,
+          '/** Known values the steps can read back, keyed "<stepId>.<output>". */',
+          'export type Outputs = Partial<Record<OutputKey, string>>;',
+        ]),
+    ...(rebasing ? runOriginLines(spec.origin) : []),
     '/** Mutable state for one invocation. Pass it to runFlow to retain telemetry after a failure. */',
     'export interface FlowRun {',
-    '  outputs: Outputs;',
+    `  outputs: ${stepOutputs};`,
     '  drift: string[];',
     '  /**',
     "   * Output keys whose read only echoed what the flow itself typed or selected:",
@@ -5207,7 +5272,8 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
     ' */',
     'export const DRIFT: string[] = [];',
   ];
-  for (const helper of helpers) out.push('', ...helper.source);
+  // A flow with declared outputs or credential keys hands its steps the step-keyed map (StepOutputs), not the public Outputs.
+  for (const helper of helpers) out.push('', ...(splitTypes ? helper.source.map((l) => l.replace(/\b(outputs: |keyof )Outputs\b/g, `$1${stepOutputs}`)) : helper.source));
 
   out.push('', 'function validateInputs(vars: Vars): void {', '  const missing: string[] = [];');
   for (const variable of spec.vars) {
@@ -5245,7 +5311,7 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
     const p = declared.length
       ? `{ ${declared.map((s) => `${s}: string`).join('; ')}${declared.length < b.slots.length ? '; [slot: string]: string' : ''} }`
       : 'Record<string, string>';
-    out.push(`  async ${q(b.step.id)}(page: Page, p: ${p}, outputs: Outputs, run: FlowRun = createFlowRun()): Promise<void> {`);
+    out.push(`  async ${q(b.step.id)}(page: Page, p: ${p}, outputs: ${stepOutputs}, run: FlowRun = createFlowRun()): Promise<void> {`);
     for (const line of b.lines) out.push(...line.split('\n').map((l) => (l ? '    ' + l : '')));
     out.push('  },');
   }
@@ -5288,7 +5354,17 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
   // navigation a flow ALWAYS makes, and an unbounded one here hangs the run
   // before the first `[sitelooper step]` line is printed — which is exactly
   // how it reads in a log when it happens.
-  out.push(`    await page.goto(options.startUrl ?? ${q(spec.startUrl)}, { waitUntil: 'load', timeout: GOTO_TIMEOUT_MS });`);
+  if (rebasing) {
+    // Where this run starts decides its origin (emit-origin.ts): the recorded start is
+    // stored relative to the recorded origin and resolved like a given relative startUrl.
+    const relativeStart = relativeToOrigin(spec.startUrl, spec.origin);
+    out.push(`    const startUrl = new URL(options.startUrl ?? ${q(relativeStart ?? spec.startUrl)}, projectBaseUrl() ?? RECORDED_ORIGIN).href;`);
+    // A flow recorded starting on another origin (an identity provider) takes its origin from baseURL.
+    out.push(relativeStart !== null ? `    ${RUN_ORIGIN} = new URL(startUrl).origin;` : `    ${RUN_ORIGIN} = new URL(projectBaseUrl() ?? RECORDED_ORIGIN).origin;`);
+    out.push(`    await page.goto(startUrl, { waitUntil: 'load', timeout: GOTO_TIMEOUT_MS });`);
+  } else {
+    out.push(`    await page.goto(options.startUrl ?? ${q(spec.startUrl)}, { waitUntil: 'load', timeout: GOTO_TIMEOUT_MS });`);
+  }
   // `load` fires before a client-rendered app has painted, and the first
   // segment's start page (url, fingerprint) is judged right after — the
   // daemon's runFlow waits for the page to show content here (the shared
@@ -5322,14 +5398,41 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
   out.push(`    const failures: string[] = [${probing ? '...unpersisted' : ''}];`);
   out.push("    if (run.partial.length && process.env.SITELOOPER_ALLOW_PARTIAL !== '1') failures.push(`PARTIAL: ${run.partial.join('; ')}`);");
   out.push("    if (failures.length) throw new Error(failures.join('\\n'));");
-  out.push('    return outputs;');
+  // A credential never leaves the run as an output (spec/outputs.ts): scrubbed before the run
+  // returns (the return value is built before `finally` runs) and before anything publishes.
+  const scrub = `    credentialFree(run, [${['...requiredEnvNames.map((name) => process.env[name])', ...[...new Set([...JSON.stringify(spec).matchAll(/\{\{totp:(\w+)\}\}/g)].map((m) => m[1]))].map((n) => `await totpCode(process.env[${q(n)}], ${q(n)}).catch(() => undefined)`)].join(', ')}]);`;
+  if (scrubbing) out.push(scrub);
+  out.push(declaredOutputs.length ? '    return publicOutputs(run);' : '    return outputs;');
   out.push('  } finally {');
   out.push('    DRIFT.splice(0, DRIFT.length, ...run.drift);');
+  // ...and on a run that stopped part-way, whose findings are still published.
+  if (scrubbing) out.push(scrub);
   // Findings are published whether or not the run got to its end: what the
   // steps that ran found is still what they found (3b).
   out.push('    await publishOutputs(run);');
   out.push('  }');
   out.push('}', '');
+  if (declaredOutputs.length) {
+    out.push(
+      '/**',
+      ' * The public outputs of a run: each declared output under its declared name, and every',
+      " * other finding (not a reference a later step only borrowed) in `observed`.",
+      ' */',
+      'export function publicOutputs(run: FlowRun): Outputs {',
+      '  const from = new Set<string>(Object.values(DECLARED_OUTPUTS));',
+      '  const out: Outputs = { observed: {} };',
+      '  for (const [key, source] of Object.entries(DECLARED_OUTPUTS)) {',
+      '    const value = run.outputs[source as StepOutputKey];',
+      '    if (typeof value === \'string\') out[key as OutputKey] = value;',
+      '  }',
+      '  for (const [key, value] of Object.entries(run.outputs)) {',
+      '    if (!from.has(key) && typeof value === \'string\' && !run.referenceOnly.includes(key)) out.observed[key] = value;',
+      '  }',
+      '  return out;',
+      '}',
+      '',
+    );
+  }
 
   return { source: out.join('\n'), warnings, diagnostics };
 }
