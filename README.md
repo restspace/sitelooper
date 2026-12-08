@@ -415,9 +415,9 @@ VS Code (`.vscode/mcp.json`) uses `servers` and can prompt for the key without s
 }
 ```
 
-Tools: `open`, `do`, `assert`, `set_var`, `peek`, `screenshot`, `save_flow`, `list_flows`,
-`build_start`, `check`, `repair_propose`, `repair_apply`, `rerecord`, `job_status`, `sessions`,
-`stop`, `doctor`. Builds and other long runs return a `job_id` to poll with `job_status`. The
+Tools: `open`, `record`, `do`, `assert`, `set_var`, `peek`, `screenshot`, `finish_recording`,
+`brief`, `note`, `list_flows`, `compile`, `build`, `verify`, `check`, `run`, `repair_propose`,
+`repair_apply`, `rerecord`, `job_status`, `sessions`, `stop`, `doctor`. Builds and other long runs return a `job_id` to poll with `job_status`. The
 tools have no style option: they compile in the style the project config or the existing file
 sets, so set `"style": "readable"` in `sitelooper.config.json` to get readable files. See
 [docs/mcp.md](docs/mcp.md) for inputs, safety rules and troubleshooting.

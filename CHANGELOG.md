@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### dx-f
+- MCP: new tools `record`, `brief` (file or text), `note`, `compile` (with `style`), `run`, `verify`;
+  `do` takes `outputs` (repeated `--output`). `build`, `verify`, `check` (both modes), `run`,
+  `repair_propose` and `rerecord` are all jobs.
+- MCP: `finish_recording` replaces `save_flow` and `build` replaces `build_start`; the old names stay as
+  deprecated aliases. Without `bundle`, `finish_recording` leaves the export to the CLI (`bundleDir`);
+  `keep_session: true` is refused until the CLI can save without stopping.
+- MCP: CLI exit code 5 is reported as `isError` with "invalid usage".
+
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the
   clean runs, the compiled spec is run again with one gesture withheld per run, and each of those
