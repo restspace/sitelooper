@@ -520,22 +520,22 @@ export function flowToSpec(
       diagnostics.push({
         code: 'future-contract',
         step: step.id,
-        what: `its pinned skill ${step.skill} ${refused.why}`,
+        what: `its pinned procedure ${step.skill} ${refused.why}`,
         why: `the procedure is intact at ${refused.file}; this build reads up to contract ${SKILL_CONTRACT}, so emitting it would mean guessing at semantics it does not implement.`,
         fix: 'upgrade sitelooper, or recompile with the build that wrote the store.',
         severity: 'error',
-        line: `step ${step.id} is pinned to skill ${step.skill}, written by a newer sitelooper`,
+        line: `step ${step.id} is pinned to procedure ${step.skill}, written by a newer sitelooper`,
       });
     } else if (step.skill && !skill) {
       diagnostics.push({
         code: 'missing-skill',
         step: step.id,
-        what: `its pinned skill ${step.skill} is not in the skill store`,
-        why: 'the store this compile read has no such skill, so there is no procedure to emit — the store may be the wrong one (SITELOOPER_SKILLS_DIR), or the skill was cleared.',
+        what: `its pinned procedure ${step.skill} is not in the procedure store`,
+        why: 'the store this compile read has no such procedure, so there is no procedure to emit — the store may be the wrong one (SITELOOPER_SKILLS_DIR), or the procedure was cleared.',
         fix: rerecordFix(fixFile, step.id),
         action: rerecordAction(fixFile, step.id),
         severity: 'warning',
-        line: `step ${step.id} refers to skill ${step.skill}, which is not in the store`,
+        line: `step ${step.id} refers to procedure ${step.skill}, which is not in the store`,
       });
     }
     // A pin the flow gave no bindings runs whatever replay can bind from the
@@ -553,19 +553,19 @@ export function flowToSpec(
         diagnostics.push({
           code: 'unbound-pin',
           step: step.id,
-          what: `it is pinned to ${pinned.id} but the flow binds none of its slots, and no skill binds them from the instruction — the compiled spec would run with the recording's own values`,
-          why: `replay refuses this step for the same reason ("the pinned skill ${pinned.id} bound no params for this instruction") and hands it to the model; a compiled spec has no model, so it would type and look for the recorded run's record.`,
+          what: `it is pinned to ${pinned.id} but the flow binds none of its slots, and no procedure binds them from the instruction — the compiled spec would run with the recording's own values`,
+          why: `replay refuses this step for the same reason ("the pinned procedure ${pinned.id} bound no params for this instruction") and hands it to the model; a compiled spec has no model, so it would type and look for the recorded run's record.`,
           fix: rerecordFix(fixFile, step.id),
           action: rerecordAction(fixFile, step.id),
           severity: 'error',
-          line: `step ${step.id} is pinned to ${pinned.id} with no bindings, and no skill binds from its instruction`,
+          line: `step ${step.id} is pinned to ${pinned.id} with no bindings, and no procedure binds from its instruction`,
         });
       } else {
         if (bound.skill.id !== pinned.id) {
           diagnostics.push({
             code: 'unbound-pin',
             step: step.id,
-            what: `it is pinned to ${pinned.id}, which cannot bind from the instruction, so the spec compiles ${bound.skill.id} — the skill replay runs for this step`,
+            what: `it is pinned to ${pinned.id}, which cannot bind from the instruction, so the spec compiles ${bound.skill.id} — the procedure replay runs for this step`,
             why: `the flow binds none of ${pinned.id}'s slots and its template does not read over the instruction; replay's candidate selection binds ${bound.skill.id} from the instruction text instead.`,
             fix: rerecordFix(fixFile, step.id),
             action: rerecordAction(fixFile, step.id),
@@ -626,12 +626,12 @@ export function flowToSpec(
         diagnostics.push({
           code: 'demoted-pin',
           step: step.id,
-          what: `it is pinned to the demoted skill ${member.id} — the compiled spec inherits a procedure whose last replays failed at the same step`,
+          what: `it is pinned to the demoted procedure ${member.id} — the compiled spec inherits a procedure whose last replays failed at the same step`,
           why: demotionWhy(member),
           fix: rerecordFix(fixFile, step.id),
         action: rerecordAction(fixFile, step.id),
           severity: 'error',
-          line: `step ${step.id} compiles a demoted skill (${member.id}) — its last replays failed at the same step`,
+          line: `step ${step.id} compiles a demoted procedure (${member.id}) — its last replays failed at the same step`,
         });
       } else if ((member.stats?.stopStreak ?? 0) >= 1) {
         // A pin that stopped on its latest replay and has not replayed clean

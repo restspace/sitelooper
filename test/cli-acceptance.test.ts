@@ -38,10 +38,12 @@ describe('CLI subprocess contracts', () => {
     expect(first.status).toBe(0);
     expect(first.json).toMatchObject({ schemaVersion: 1, stage: 'project', outcome: 'created' });
     const second = run(['init']);
-    expect(second.status).toBe(2);
-    expect(second.json.error.message).toContain('EEXIST');
+    expect(second.status).toBe(5);
+    expect(second.json).toMatchObject({ outcome: 'invalid', error: { code: 'invalid-usage' } });
+    expect(second.json.error.message).toContain('already exists');
+    expect(run(['init', '--force']).status).toBe(0);
     const typo = run(['compile', '--ovewrite-spec']);
-    expect(typo.status).toBe(2);
+    expect(typo.status).toBe(5);
     expect(typo.json.error.message).toContain('unknown option');
   });
 
@@ -55,7 +57,7 @@ describe('CLI subprocess contracts', () => {
     const again = run(['compile', file]);
     expect(again.status, again.stderr).toBe(0);
     expect(fs.readFileSync(spec, 'utf8')).toContain('my business assertion');
-    expect(run(['compile', file, '--force']).status).toBe(2);
+    expect(run(['compile', file, '--force']).status).toBe(5);
     expect(run(['compile', file, '--overwrite-spec']).status).toBe(0);
     expect(fs.readFileSync(spec, 'utf8')).not.toContain('my business assertion');
   });
@@ -87,11 +89,11 @@ describe('CLI subprocess contracts', () => {
 
   it('rejects empty stdin and conflicting instruction sources before starting a session', () => {
     const empty = run(['do', '--stdin'], ' \n');
-    expect(empty.status).toBe(2);
+    expect(empty.status).toBe(5);
     expect(empty.json.error.message).toContain('empty');
     fs.writeFileSync(path.join(dir, 'instruction.md'), 'Create a record\nand verify it.');
     const conflict = run(['do', 'another ask', '--instruction-file', 'instruction.md']);
-    expect(conflict.status).toBe(2);
+    expect(conflict.status).toBe(5);
     expect(conflict.json.error.message).toContain('only once');
     expect(fs.existsSync(path.join(dir, 'home/sessions'))).toBe(false);
   });
@@ -105,7 +107,7 @@ describe('CLI subprocess contracts', () => {
     const file = bundle('demoted');
     const original = fs.readFileSync(file, 'utf8');
     const result = run(['rerecord', file, 'nonexistent-step']);
-    expect(result.status).toBe(2);
+    expect(result.status).toBe(5);
     expect(result.json.error.message).toContain('has no step');
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
     expect(fs.existsSync(path.join(dir, 'home/sessions'))).toBe(false);

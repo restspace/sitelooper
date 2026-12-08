@@ -1,0 +1,1 @@
+**Credentials as markers, in single quotes.** Write `{{env:NAME}}` (or `{{totp:NAME}}` for a one-time code) exactly, inside SINGLE quotes in the shell, and export the values before the session starts. Never `$NAME`: the shell would expand it inside double quotes and the secret itself would be recorded.

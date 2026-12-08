@@ -22,6 +22,9 @@ import { withoutDeclaredRenames, type RelabelPlan } from '../src/skills/relabel.
 import { SkillStore, type Skill, type SkillStep } from '../src/skills/store.js';
 import { rebaseRecordedOrigin, relativeToOrigin } from '../src/spec/emit-origin.js';
 import { emitFlowFile } from '../src/spec/emit.js';
+import { RUNTIME_DIR } from '../src/spec/emit-split.js';
+import { writeFlowSet } from '../src/spec/flow-set.js';
+import { execFile } from 'node:child_process';
 import { emitReadableFlowFile } from '../src/spec/emit-readable.js';
 import { flowToSpec, type SpecFlow, type SpecStep } from '../src/spec/ir.js';
 import { declaredOutputsOf, isCredentialOutput } from '../src/spec/outputs.js';
@@ -377,21 +380,21 @@ describe('compile: a credential never becomes an output', () => {
     const { source } = emitFlowFile(spec, { tier: 'plain' });
     // not a typed output (the step still publishes it internally; credentialFree removes it)
     expect(/export type OutputKey = .*;/.exec(source)![0]).toBe("export type OutputKey = '01-create.ticket_ref' | '01-create.title';");
-    expect(source).toContain('function credentialFree(run: FlowRun, secrets: readonly (string | undefined)[]): void {');
+    expect(source).toContain('function credentialFree(outputs: Record<string, string | undefined>, secrets: readonly (string | undefined)[]): void {');
     // after every step, before the finally publishes
-    const scrub = source.indexOf('    credentialFree(run, [...requiredEnvNames.map((name) => process.env[name])]);');
+    const scrub = source.indexOf('    credentialFree(run.outputs, [...requiredEnvNames.map((name) => process.env[name])]);');
     expect(scrub).toBeGreaterThan(-1);
     expect(scrub).toBeLessThan(source.indexOf('    await publishOutputs(run);'));
     // ...before the return value is built (it is evaluated before `finally` runs), and again in `finally`
     expect(scrub).toBeLessThan(source.indexOf('    return outputs;'));
-    expect(source.indexOf('    credentialFree(run, [', scrub + 1)).toBeGreaterThan(source.indexOf('  } finally {', scrub));
+    expect(source.indexOf('    credentialFree(run.outputs, [', scrub + 1)).toBeGreaterThan(source.indexOf('  } finally {', scrub));
 
     // ...and what it does: by key, and by value
     const fn = /const CREDENTIAL_OUTPUT_KEY = [\s\S]*?\nfunction credentialFree[\s\S]*?\n\}\n/.exec(source)![0];
     const js = ts.transpileModule(fn, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-    const credentialFree = new Function(`${js}\nreturn credentialFree;`)() as (run: { outputs: Record<string, string> }, secrets: (string | undefined)[]) => void;
+    const credentialFree = new Function(`${js}\nreturn credentialFree;`)() as (outputs: Record<string, string>, secrets: (string | undefined)[]) => void;
     const run = { outputs: { '01-create.ticket_ref': 'RD-1', '01-create.password': 'x', '01-create.echo': 'hunter2-secret', '01-sign-in-with-password.user': 'ada' } };
-    credentialFree(run, ['hunter2-secret', undefined]);
+    credentialFree(run.outputs, ['hunter2-secret', undefined]);
     expect(run.outputs).toEqual({ '01-create.ticket_ref': 'RD-1', '01-sign-in-with-password.user': 'ada' });
     // the whole file still type-checks beside the embedded engine (no name it declares twice)
     expect(typecheck(source, "import { runFlow } from './tickets.flow';\nvoid runFlow;\n")).toEqual([]);
@@ -409,6 +412,66 @@ describe('compile: a credential never becomes an output', () => {
     expect(source).toContain('const secrets = new Set<string>(Object.values(ctx.env)');
     expect(source).toContain("if (/pass(word)?|secret|token|otp|totp|api[_-]?key|credential/i.test(key.slice(key.indexOf('.') + 1)) || secrets.has(ctx.outputs[key].trim())) delete ctx.outputs[key];");
   });
+});
+
+// --- the split set: one shared runtime whatever the flow declares ----------------------------
+
+describe('split runtime: declared outputs and the run origin stay in the flow file', () => {
+  // a second step that reads the first step's output (need/needShown) and a credential key (credentialFree)
+  const twoSteps = (over: Partial<SpecStep> = {}): SpecFlow => {
+    const spec = specWith([{ outputs: ['ticket_ref', 'password'], ...over }]);
+    spec.steps[0].segments[0].steps.push(readStep('password', '#pw'));
+    spec.steps[0].segments[0].steps.unshift({ tool: 'fill', args: { target: '#pw', value: '{{env:BP_DECL_PASSWORD}}' }, locators: { target: [{ kind: 'css', selector: '#pw' }] } } as SkillStep);
+    spec.steps.push({
+      id: '02-open', instruction: 'open the ticket', params: { v1: '{{01-create.ticket_ref}}' }, outputs: [],
+      segments: [{ id: 's_open', template: 'open ticket {{v1}}', params: { v1: { example: 'RD-1', usedIn: [0], known: true } }, preconditions: { urlPattern: `${ORIGIN}/#/tickets` },
+        steps: [{ tool: 'fill', args: { target: '#q', value: '{{v1}}' }, locators: { target: [{ kind: 'css', selector: '#q' }] } } as SkillStep] }],
+    });
+    return spec;
+  };
+
+  it.each([
+    ['ESM', { module: 'ESNext', moduleResolution: 'Bundler' }],
+    ['CommonJS', { module: 'CommonJS', moduleResolution: 'Node10' }],
+  ])('three flows (declared outputs, none, another origin) share one runtime file and type-check, %s', async (_kind, resolution) => {
+    const declared = emitFlowFile({ ...twoSteps({ declaredOutputs: ['ticket_ref'] }), name: 'declared' }, { tier: 'plain' }).files;
+    const plain = emitFlowFile({ ...twoSteps(), name: 'plain' }, { tier: 'plain' }).files;
+    const other = 'http://localhost:4999';
+    const elsewhere = JSON.parse(JSON.stringify({ ...twoSteps(), name: 'elsewhere' }).split(ORIGIN).join(other)) as SpecFlow;
+    const moved = emitFlowFile(elsewhere, { tier: 'plain' }).files;
+    expect(declared.flow).toContain('export function publicOutputs(run: FlowRun): Outputs');
+    expect(plain.flow).not.toContain('publicOutputs');
+    for (const [files, origin] of [[declared, ORIGIN], [plain, ORIGIN], [moved, other]] as const) {
+      expect(files.flow).toContain(`export const RECORDED_ORIGIN = '${origin}';`);
+      expect(files.flow).toContain('let RUN_ORIGIN: string = RECORDED_ORIGIN;');
+      expect(files.runtime.source).not.toMatch(/RUN_ORIGIN|RECORDED_ORIGIN|StepOutputs/);
+    }
+    // the helpers that take the outputs map live in the runtime, not in any flow file
+    expect(declared.runtime.source).toContain('export function credentialFree(outputs: Record<string, string | undefined>');
+    // need is classified with the per-flow state it reads; wherever it lands, its text is the same in every flow
+    for (const files of [declared, plain]) expect(`${files.flow}\n${files.runtime.source}`).toMatch(/function need\(outputs: Record<string, string \| undefined>/);
+    expect(declared.runtime.name).toBe(plain.runtime.name);
+    expect(moved.runtime.name).toBe(plain.runtime.name);
+    for (const [name, files] of [['declared', declared], ['plain', plain], ['elsewhere', moved]] as const) writeFlowSet(path.join(dir, `${name}.flow.ts`), files);
+    expect(fs.readdirSync(path.join(dir, RUNTIME_DIR))).toEqual([plain.runtime.name]);
+    fs.writeFileSync(path.join(dir, 'consumer.ts'), [
+      "import { runFlow as a, type Outputs as DeclaredOutputs } from './declared.flow';",
+      "import { runFlow as b } from './plain.flow';",
+      "import { runFlow as c } from './elsewhere.flow';",
+      "const ref = (o: DeclaredOutputs): string | undefined => o.ticket_ref ?? o.observed['01-create.title'];",
+      'void a; void b; void c; void ref;',
+      '',
+    ].join('\n'));
+    fs.writeFileSync(path.join(dir, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: { target: 'ES2022', ...resolution, strict: true, noEmit: true, types: [], skipLibCheck: true },
+      include: ['*.ts', `${RUNTIME_DIR}/*.ts`],
+    }));
+    const tsc = path.resolve('node_modules/typescript/bin/tsc');
+    const out = await new Promise<string>((resolve) => {
+      execFile(process.execPath, [tsc, '-p', dir], { encoding: 'utf8' }, (_err, stdout, stderr) => resolve(`${stdout}${stderr}`));
+    });
+    expect(out.trim()).toBe('');
+  }, 180_000);
 });
 
 // --- runtime urls relative to the recorded origin --------------------------------------------

@@ -1,0 +1,1 @@
+Write the run id as its own word or segment (`Speaker r1`, `test.r1@example.com`, `test-speaker-r1`), never glued inside a word (`testspeakerr1`): inside a word it is not recognised and stays the first run's value.

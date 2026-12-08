@@ -68,6 +68,8 @@ export interface PingInfo {
   session: string;
   learning?: boolean;
   skillsDir?: string | null;
+  /** How the daemon was launched (absent from daemons older than 0.9). */
+  launch?: { headed: boolean; record: boolean; script: boolean };
 }
 
 const samePath = (a: string, b: string): boolean => {

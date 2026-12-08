@@ -33,6 +33,7 @@ import { typedControls } from '../execution/facts-display.js';
  * never observed is worse than one that admits the gap.
  */
 import { EXECUTION_MODULES, executionClosure } from './runtime-source.js';
+import { splitFlowLines, type ChosenHelper, type FlowFileSet } from './emit-split.js';
 import { candidateExpr, type LocatorCandidate } from '../daemon/recorder.js';
 import { DIALOG_LINE, SLOT_LINE, TRANSIENT_LINE, popupItem, slotActs, openerWorkLines } from '../execution/expect.js';
 import { identityFields, RESOLVE_WAIT_MS, snapshotRefCandidate, structuralCandidate } from '../execution/resolve.js';
@@ -327,10 +328,10 @@ const HELPERS: { token: string; source: string[] }[] = [
       ' * value whose key names a credential, or that equals the resolved value of an',
       ' * environment input or one-time code this flow uses. Runs after the last step, so',
       ' * no step loses a value it was handed.',
+      ' * Takes the outputs map, not the run, so it reads no per-flow type and lives in the shared runtime.',
       ' */',
-      'function credentialFree(run: FlowRun, secrets: readonly (string | undefined)[]): void {',
+      'function credentialFree(outputs: Record<string, string | undefined>, secrets: readonly (string | undefined)[]): void {',
       '  const known = new Set(secrets.map((s) => s?.trim()).filter((s): s is string => Boolean(s)));',
-      '  const outputs = run.outputs as Record<string, string | undefined>;',
       '  for (const key of Object.keys(outputs)) {',
       '    const value = outputs[key];',
       "    if (CREDENTIAL_OUTPUT_KEY.test(key.slice(key.indexOf('.') + 1)) || (typeof value === 'string' && known.has(value.trim()))) delete outputs[key];",
@@ -1269,8 +1270,8 @@ const HELPERS: { token: string; source: string[] }[] = [
       ' * different cause and a different fix, and pointing at a line that was',
       ' * never printed costs a diagnosis (grafana fwgr47).',
       ' */',
-      'function need(outputs: Outputs, ref: string, by: string): string {',
-      '  const value = outputs[ref as keyof Outputs];',
+      'function need(outputs: Record<string, string | undefined>, ref: string, by: string): string {',
+      '  const value = outputs[ref];',
       "  if (value === undefined || value === '') {",
       "    const dot = ref.indexOf('.');",
       '    const sid = dot < 0 ? ref : ref.slice(0, dot);',
@@ -1304,11 +1305,11 @@ const HELPERS: { token: string; source: string[] }[] = [
       " * carried for an unpublished reference. Never throws — an unused slot's",
       ' * blank costs nothing, while a stop on it would refuse a step that can run.',
       ' */',
-      'async function shownOr(page: Page, outputs: Outputs, ref: string, by: string, recorded: string, runValues: string[]): Promise<string> {',
-      "  const published = outputs[ref as keyof Outputs];",
+      'async function shownOr(page: Page, outputs: Record<string, string | undefined>, ref: string, by: string, recorded: string, runValues: string[]): Promise<string> {',
+      '  const published = outputs[ref];',
       "  if (published !== undefined && published !== '') return published;",
       '  if (await recordedValueShown(page, recorded, runValues)) {',
-      '    (outputs as Record<string, string>)[ref] = recorded;',
+      '    outputs[ref] = recorded;',
       '    console.log(`[sitelooper resolved] ${by}: {{${ref}}} to its recorded value ${JSON.stringify(recorded)}, shown on the page`);',
       '    return recorded;',
       '  }',
@@ -1331,10 +1332,10 @@ const HELPERS: { token: string; source: string[] }[] = [
       " * spelling of a read that matched nothing (readOptional leaves ''), where",
       ' * replay publishes no value at all — the same missing reference.',
       ' */',
-      'async function needShown(page: Page, outputs: Outputs, ref: string, by: string, recorded: string, runValues: string[]): Promise<string> {',
-      "  const published = outputs[ref as keyof Outputs];",
+      'async function needShown(page: Page, outputs: Record<string, string | undefined>, ref: string, by: string, recorded: string, runValues: string[]): Promise<string> {',
+      '  const published = outputs[ref];',
       "  if ((published === undefined || published === '') && (await recordedValueShown(page, recorded, runValues))) {",
-      '    (outputs as Record<string, string>)[ref] = recorded;',
+      '    outputs[ref] = recorded;',
       '    console.log(`[sitelooper resolved] ${by}: {{${ref}}} to its recorded value ${JSON.stringify(recorded)}, shown on the page`);',
       '  }',
       '  return need(outputs, ref, by);',
@@ -1628,16 +1629,16 @@ const HELPERS: { token: string; source: string[] }[] = [
  * its exports. A shared module may import a sibling; executionClosure carries
  * the sibling too, ahead of it, whether or not anything else names it.
  */
-function neededHelpers(body: string, perFlow: { token: string; source: string[] }[] = []): { source: string[] }[] {
+function neededHelpers(body: string, perFlow: { token: string; source: string[] }[] = []): ChosenHelper[] {
   const modules = executionClosure(EXECUTION_MODULES);
-  const shared = modules.map((m) => ({ tokens: m.tokens, source: m.source, name: m.name }));
+  const shared = modules.map((m) => ({ tokens: m.tokens, source: m.source, name: m.name, kind: 'shared' as const }));
   // Per-flow helpers (the recipe snapshot) sit between the shared modules
   // they call and the fixed helpers that read them, so a top-level `const`
   // is declared after what builds it and before what uses it.
-  const available: { tokens: string[]; source: string[]; name?: string }[] = [
+  const available: { tokens: string[]; source: string[]; name?: string; kind: ChosenHelper['kind'] }[] = [
     ...shared,
-    ...perFlow.map((h) => ({ tokens: [h.token], source: h.source })),
-    ...HELPERS.map((h) => ({ tokens: [h.token], source: h.source })),
+    ...perFlow.map((h) => ({ tokens: [h.token], source: h.source, kind: 'perFlow' as const })),
+    ...HELPERS.map((h) => ({ tokens: [h.token], source: h.source, kind: 'fixed' as const })),
   ];
   const chosen = new Set<(typeof available)[number]>();
   for (;;) {
@@ -4998,7 +4999,7 @@ function requiredEnvNames(spec: SpecFlow): string[] {
   return [...names].sort();
 }
 
-export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; warnings: string[]; diagnostics: Diagnostic[] } {
+export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; warnings: string[]; diagnostics: Diagnostic[]; files: FlowFileSet } {
   if (o.tier !== 'plain') throw new Error(`unknown emit tier ${String(o.tier)}`);
   flowNamesTotp = JSON.stringify(spec).includes('{{totp:');
   const warnings: string[] = [];
@@ -5272,8 +5273,9 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
     ' */',
     'export const DRIFT: string[] = [];',
   ];
-  // A flow with declared outputs or credential keys hands its steps the step-keyed map (StepOutputs), not the public Outputs.
-  for (const helper of helpers) out.push('', ...(splitTypes ? helper.source.map((l) => l.replace(/\b(outputs: |keyof )Outputs\b/g, `$1${stepOutputs}`)) : helper.source));
+  const helperLines = { from: out.length, to: 0 };
+  for (const helper of helpers) out.push('', ...helper.source);
+  helperLines.to = out.length;
 
   out.push('', 'function validateInputs(vars: Vars): void {', '  const missing: string[] = [];');
   for (const variable of spec.vars) {
@@ -5400,7 +5402,7 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
   out.push("    if (failures.length) throw new Error(failures.join('\\n'));");
   // A credential never leaves the run as an output (spec/outputs.ts): scrubbed before the run
   // returns (the return value is built before `finally` runs) and before anything publishes.
-  const scrub = `    credentialFree(run, [${['...requiredEnvNames.map((name) => process.env[name])', ...[...new Set([...JSON.stringify(spec).matchAll(/\{\{totp:(\w+)\}\}/g)].map((m) => m[1]))].map((n) => `await totpCode(process.env[${q(n)}], ${q(n)}).catch(() => undefined)`)].join(', ')}]);`;
+  const scrub = `    credentialFree(run.outputs, [${['...requiredEnvNames.map((name) => process.env[name])', ...[...new Set([...JSON.stringify(spec).matchAll(/\{\{totp:(\w+)\}\}/g)].map((m) => m[1]))].map((n) => `await totpCode(process.env[${q(n)}], ${q(n)}).catch(() => undefined)`)].join(', ')}]);`;
   if (scrubbing) out.push(scrub);
   out.push(declaredOutputs.length ? '    return publicOutputs(run);' : '    return outputs;');
   out.push('  } finally {');
@@ -5434,7 +5436,9 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
     );
   }
 
-  return { source: out.join('\n'), warnings, diagnostics };
+  // The file set compile writes (emit-split.ts): the same lines, the engine moved to a shared file.
+  const files = splitFlowLines({ lines: out, region: { begin: out.indexOf(BEGIN_MARKER), end: out.indexOf(END_MARKER) }, helpers: helperLines, chosen: helpers, fixed: HELPERS });
+  return { source: out.join('\n'), warnings, diagnostics, files };
 }
 
 /** An environment variable name for a run var, so the scaffold has something to pass. */

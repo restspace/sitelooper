@@ -44,7 +44,7 @@ sitelooper stop [--all]                     # prints video paths if the session 
 sitelooper config
 ```
 
-- Exit codes: `0` succeeded · `1` failed/blocked · `2` infra error (no key, no browser, LLM unreachable).
+- <!-- fragment:exit-codes -->Exit codes: `0` success; `1` agent or recording failure (an instruction failed or was blocked); `2` unavailable (missing browser, model key, Playwright, network or setup); `3` replay did not converge; `4` compiled spec or readiness failed; `5` invalid usage (unknown or missing argument or flag, bad value, invalid config).<!-- /fragment:exit-codes -->
 - `--json` gives `{schemaVersion, stage, outcome, nextActions, report, turns, usage, model}`; on any bail-out it also carries `actions` (the
   ordered tool calls that ran — check before blindly repeating a mutation), `transcriptTail`, and
   `finalState` (where the browser was left).
@@ -90,9 +90,7 @@ sitelooper --session rep stop                                  # prints the vide
 - **Write every value into the instruction.** A field the agent fills with test data it made up is
   stored as a fixed literal, so every replay types the first run's value. "Plausible test values for
   the other fields" is the wrong instruction for anything you will replay.
-- **Put `{{runid}}` values as their own word or segment**: `Speaker r1`, `test.r1@example.com`,
-  `test-speaker-r1`. Glued inside a word (`testspeakerr1`, `@TestSpeakerR1`) the run id is not
-  recognised and stays the first run's value.
+- <!-- fragment:runid -->Write the run id as its own word or segment (`Speaker r1`, `test.r1@example.com`, `test-speaker-r1`), never glued inside a word (`testspeakerr1`): inside a word it is not recognised and stays the first run's value.<!-- /fragment:runid -->
 
 ## Learning mode — repeated work gets cheaper
 
@@ -142,8 +140,7 @@ ends as `blocked` with the reasoning in `transcriptTail`. So a stall costs secon
 
 ## Writing good instructions
 
-Scope each `do` to **one logical, verifiable step** — don't pack many independent assertions into
-one instruction; that's what burns the turn budget and what makes the agent stall on planning.
+<!-- fragment:one-outcome -->Record one logical, verifiable outcome per `do`; do not pack unrelated checks into one instruction. Put deterministic sub-actions (navigation, screenshots, spot-checks) on `open`, `peek` and `screenshot`, which need no model.<!-- /fragment:one-outcome --> Many independent assertions in one instruction burn the turn budget and make the agent stall on planning.
 Instructions asking for two unrelated artifacts at once ("report the console output *and* the
 innerHTML of #root") are the classic failure case: ask for one, then the other. Put deterministic
 sub-actions (navigation, screenshots, spot-checks) on `open`/`peek`/`screenshot` instead — free, no

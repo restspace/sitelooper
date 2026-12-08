@@ -5,6 +5,8 @@ import { ComponentStore } from '../skills/components.js';
 import { SkillStore } from '../skills/store.js';
 import { emitFlowFile, emitSpecFile } from './emit.js';
 import { emitReadableFlowFile, emitStandaloneSpecFile } from './emit-readable.js';
+import { flowSetConflict, removeFlowSetLeftovers, writeFlowSet } from './flow-set.js';
+import type { FlowFileSet } from './emit-split.js';
 import { flowFileStyle, LiftError, readableSource, readableSpecHash, type FlowFileStyle } from './lift.js';
 import { flowToSpec, type SpecFlow } from './ir.js';
 import { hasError, type Diagnostic } from './diagnostics.js';
@@ -16,8 +18,10 @@ import {
   exportFlowBundle,
   isFlowBundle,
   loadFlowBundle,
+  locateFlow,
   type CompilerProvenance,
   type FlowBundle,
+  type FlowLookup,
 } from './bundle.js';
 
 export type { SpecFlow, SpecSegment, SpecStep } from './ir.js';
@@ -27,8 +31,8 @@ export { flowToSpec } from './ir.js';
 export { formatDiagnostic, diagnosticLine, hasError } from './diagnostics.js';
 export { flowFileStyle, isReadableFlowFile, readableSource, readableSpecHash } from './lift.js';
 export type { FlowFileStyle, ReadableSource } from './lift.js';
-export { BundleSkillStore, compilerProvenance, exportFlowBundle, isFlowBundle, loadFlowBundle } from './bundle.js';
-export type { CompilerProvenance, ExportFlowBundleResult, FlowBundle } from './bundle.js';
+export { BundleSkillStore, bundleFileFor, compilerProvenance, exportFlowBundle, isFlowBundle, loadFlowBundle, locateFlow } from './bundle.js';
+export type { CompilerProvenance, ExportFlowBundleResult, FlowBundle, FlowLookup, LocatedFlow } from './bundle.js';
 
 /** Filename-safe form of a flow name; the same rule flow.ts uses for its own files. */
 function safeName(name: string): string {
@@ -70,6 +74,11 @@ export interface CompileResult {
   flowFile: string | null;
   /** null when the scaffold existed already (or the whole write was refused) and `overwriteSpec` was not set. */
   specFile: string | null;
+  /** Runtime style: the `<name>.flow.data.ts` and shared `_sitelooper/runtime-<hash8>.ts` written with the flow file. */
+  dataFile?: string;
+  runtimeFile?: string;
+  /** Generated set files this compile removed: runtimes no flow file in the directory imports, a data file a readable rewrite replaced. */
+  removedRuntimes?: string[];
   warnings: string[];
   /** Every problem this compile found, in report order — see spec/diagnostics.ts. */
   diagnostics: Diagnostic[];
@@ -205,32 +214,24 @@ export interface RecordedSpec {
  */
 export function recordedSpec(
   flowNameOrPath: string,
-  o: { store?: SkillStore; snapshotFile?: string; components?: ComponentStore } = {},
+  o: { store?: SkillStore; components?: ComponentStore } & FlowLookup = {},
 ): RecordedSpec {
-  let bundle: FlowBundle | undefined;
-  if (fs.existsSync(flowNameOrPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(flowNameOrPath, 'utf8')) as unknown;
-      if (isFlowBundle(parsed)) bundle = parsed;
-    } catch {
-      // The normal flow loader below owns errors for ordinary flow files.
-    }
-  }
-  const bundleFromPath = Boolean(bundle);
-  const found = bundle ? { flow: bundle.flow, file: flowNameOrPath } : loadFlowFile(flowNameOrPath);
-  const snapshot = bundle ?? (o.snapshotFile ? loadFlowBundle(o.snapshotFile) : undefined);
-  if (!fs.existsSync(flowNameOrPath) && snapshot && snapshot.flow.name === flowNameOrPath) {
-    bundle = snapshot;
-  }
-  const source = bundle ? { flow: bundle.flow, file: fs.existsSync(flowNameOrPath) ? flowNameOrPath : o.snapshotFile! } : found;
-  if (!source) throw new Error(`no flow named ${JSON.stringify(flowNameOrPath)} (looked in the flows dir, as a path, and in the procedure snapshot)`);
+  // One lookup order for every command (locateFlow). The procedures come from
+  // where the flow came from: a bundle's own, else the user store. A legacy
+  // snapshot holding a DIFFERENT flow is never the store for this one (it used
+  // to be, whenever the snapshot file existed, and building flow B while the
+  // snapshot held flow A lost every one of B's procedures).
+  const located = locateFlow(flowNameOrPath, { bundleDir: o.bundleDir, snapshotFile: o.snapshotFile });
+  const bundle = located.bundleFile ? loadFlowBundle(located.bundleFile) : undefined;
+  const source = bundle ? { flow: bundle.flow, file: located.via === 'path' ? flowNameOrPath : located.target } : loadFlowFile(located.target);
+  if (!source) throw new Error(`no flow named ${JSON.stringify(flowNameOrPath)} (looked as a path, in the project bundle dir, in the procedure snapshot, and in the flows dir)`);
   const { flow, file } = source;
-  const store = o.store ?? (snapshot ? new BundleSkillStore(snapshot) : new SkillStore());
+  const store = o.store ?? (bundle ? new BundleSkillStore(bundle) : new SkillStore());
   const { spec: recorded, warnings, diagnostics } = flowToSpec(flow, store, { flowFile: file, components: o.components ?? new ComponentStore() });
   const spec = withCredentialMarkers(recorded, diagnostics);
   // The bundle a readable file names on its source line: the file the
   // procedures came from, when they came from one.
-  const bundleFile = o.store ? null : bundleFromPath ? path.resolve(flowNameOrPath) : snapshot && o.snapshotFile ? path.resolve(o.snapshotFile) : null;
+  const bundleFile = o.store ? null : located.bundleFile;
   return { spec, warnings, diagnostics, bundleFile };
 }
 
@@ -250,28 +251,20 @@ export interface ReadableTarget {
  * names (relative to the file), else the project snapshot when it holds that
  * flow, else the flow of that name in the user-level store.
  */
-export function readableTarget(file: string, o: { snapshotFile?: string } = {}): ReadableTarget {
+export function readableTarget(file: string, o: FlowLookup = {}): ReadableTarget {
   const meta = readableSource(fs.readFileSync(file, 'utf8'));
   if (meta.bundle) {
     const named = path.resolve(path.dirname(path.resolve(file)), meta.bundle);
     if (fs.existsSync(named)) return { flow: meta.flow, target: named, bundleFile: named, specHash: meta.specHash };
   }
-  if (o.snapshotFile && fs.existsSync(o.snapshotFile)) {
-    let holds = false;
-    try {
-      holds = loadFlowBundle(o.snapshotFile).flow.name === meta.flow;
-    } catch {
-      // An unreadable snapshot is not this file's recording; the user store is next.
-    }
-    if (holds) {
-      const snapshot = path.resolve(o.snapshotFile);
-      return { flow: meta.flow, target: snapshot, bundleFile: snapshot, specHash: meta.specHash };
-    }
-  }
+  // Then the project's lookup order for the flow's name: its bundle in the
+  // bundle dir, the legacy snapshot when it holds that flow, the user store.
+  const located = locateFlow(meta.flow, { bundleDir: o.bundleDir, snapshotFile: o.snapshotFile, asName: true });
+  if (located.bundleFile) return { flow: meta.flow, target: located.bundleFile, bundleFile: located.bundleFile, specHash: meta.specHash };
   if (loadFlowFile(meta.flow)) return { flow: meta.flow, target: meta.flow, bundleFile: null, specHash: meta.specHash };
   throw new LiftError(
     `cannot find the recording of flow "${meta.flow}" behind ${file}: ` +
-      `${meta.bundle ? `its bundle ${meta.bundle} is missing, ` : ''}the project snapshot does not hold it, and the user store has no flow of that name`,
+      `${meta.bundle ? `its bundle ${meta.bundle} is missing, ` : ''}the project bundle dir and snapshot do not hold it, and the user store has no flow of that name`,
   );
 }
 
@@ -285,7 +278,7 @@ export function readableTarget(file: string, o: { snapshotFile?: string } = {}):
  */
 export function liftReadableFlowFile(
   file: string,
-  o: { snapshotFile?: string; store?: SkillStore; components?: ComponentStore } = {},
+  o: { store?: SkillStore; components?: ComponentStore } & FlowLookup = {},
 ): { spec: SpecFlow; warnings: string[]; target: ReadableTarget } {
   const target = readableTarget(file, o);
   const built = recordedSpec(target.target, { store: o.store, components: o.components });
@@ -325,8 +318,10 @@ export function compileFlow(
   flowNameOrPath: string,
   o: {
     store?: SkillStore;
-    /** A portable bundle to use instead of the user-level procedure store. */
+    /** The legacy procedure snapshot: used when it holds the flow asked for (locateFlow). */
     snapshotFile?: string;
+    /** The project bundle dir: `<bundleDir>/<name>.json` holds flow `<name>` (locateFlow). */
+    bundleDir?: string;
     outDir?: string;
     tier?: 'plain';
     /** Permit compilation despite a `demoted-pin` or `unproven-pin` error. Does not overwrite user code. */
@@ -355,17 +350,17 @@ export function compileFlow(
   // compiling it again compiles that recording, next to the file.
   let outDir = o.outDir;
   if (/\.ts$/.test(flowNameOrPath) && existingStyle(flowNameOrPath) === 'readable') {
-    const target = readableTarget(flowNameOrPath, { snapshotFile: o.snapshotFile });
+    const target = readableTarget(flowNameOrPath, { snapshotFile: o.snapshotFile, bundleDir: o.bundleDir });
     outDir ??= path.dirname(flowNameOrPath);
     flowNameOrPath = target.target;
   }
-  const { spec, warnings, diagnostics, bundleFile } = recordedSpec(flowNameOrPath, { store: o.store, snapshotFile: o.snapshotFile, components: o.components });
+  const { spec, warnings, diagnostics, bundleFile } = recordedSpec(flowNameOrPath, { store: o.store, snapshotFile: o.snapshotFile, bundleDir: o.bundleDir, components: o.components });
   const base = safeName(spec.name);
   outDir ??= '.';
   const flowFile = path.join(outDir, `${base}.flow.ts`);
   const style = resolveStyle({ explicit: o.style, existing: existingStyle(flowFile), configured: o.defaultStyle });
   const compiler = compilerProvenance();
-  const emitted: { source: string; warnings: string[]; diagnostics: Diagnostic[] } =
+  const emitted: { source: string; warnings: string[]; diagnostics: Diagnostic[]; files?: FlowFileSet } =
     style === 'readable'
       ? (() => {
           // The readable file carries its own "Generated by" header and the
@@ -416,6 +411,9 @@ export function compileFlow(
   if (fs.existsSync(flowFile) && existingStyle(flowFile) === null) {
     throw new Error(`${flowFile} exists and is not a sitelooper-generated flow file (a --standalone file is yours to edit); move it or pass --out <dir>`);
   }
+  // ...nor is a data or runtime file of the set that sitelooper did not write.
+  const setConflict = emitted.files ? flowSetConflict(flowFile, emitted.files) : null;
+  if (setConflict) throw new Error(setConflict);
   const specPath = path.join(outDir, `${base}.spec.ts`);
   const standalone = style === 'readable' && Boolean(o.standalone);
   // A standalone flow file has no run record: a scaffold written for a generated
@@ -424,7 +422,16 @@ export function compileFlow(
     throw new Error(`${specPath} uses createFlowRun, which a --standalone flow file does not export; pass --overwrite-spec to replace it with the standalone test, or remove its run record first`);
   }
   fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(flowFile, emitted.source);
+  if (emitted.files) {
+    // Runtime style: the flow file, its data file and the shared engine (emit-split.ts).
+    const written = writeFlowSet(flowFile, emitted.files, { header: `// Generated by ${compiler.name} ${compiler.version}` });
+    Object.assign(result, { dataFile: written.dataFile, runtimeFile: written.runtimeFile, removedRuntimes: written.removed });
+  } else {
+    fs.writeFileSync(flowFile, emitted.source);
+    // A runtime set this file replaces: its data file and any runtime nothing imports now.
+    const removed = removeFlowSetLeftovers(flowFile);
+    if (removed.length) result.removedRuntimes = removed;
+  }
   result.flowFile = flowFile;
 
   if (!fs.existsSync(specPath) || o.overwriteSpec) {

@@ -5,6 +5,7 @@ import type { SiteFacts } from '../execution/facts.js';
 import type { FlowStepResult } from '../shared/protocol.js';
 import { formatDiagnostic, rerecordFix, type Diagnostic } from './diagnostics.js';
 import { urlParts } from '../execution/url.js';
+import { isSplitFlowSource, readFlowSource } from './flow-set.js';
 
 /**
  * `sitelooper rerecord <flow> <step>` — throw one step's recording away and
@@ -182,7 +183,10 @@ export function backupPath(file: string, stamp: string = Date.now().toString(36)
 export function backupFlowFile(file: string, stamp?: string): string {
   const to = backupPath(file, stamp);
   try {
-    fs.copyFileSync(file, to);
+    // A split runtime flow's recording is in its data file: the backup holds both (readFlowSource), so it still lifts.
+    const source = file.endsWith('.flow.ts') ? readFlowSource(file) : null;
+    if (source !== null && isSplitFlowSource(source)) fs.writeFileSync(to, source);
+    else fs.copyFileSync(file, to);
   } catch (err) {
     throw new RerecordError(`could not back up ${file}: ${(err as Error).message}`);
   }

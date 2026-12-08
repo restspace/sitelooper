@@ -224,8 +224,9 @@ export const LEGACY_DEFAULT_PROVIDER = 'zhipu';
  * Which provider to use when none is named explicitly, and why. In order:
  * 1. a Z.ai key (GLM_API_KEY / ZHIPU_API_KEY) → zhipu, as before 0.4.0;
  * 2. OPENROUTER_API_KEY → openrouter, the benchmarked pairing;
- * 3. a generic key (SITELOOPER_API_KEY, or apiKey in the config file) → zhipu,
- *    where that key has always been sent;
+ * 3. a generic key (SITELOOPER_API_KEY, or apiKey in the config file) →
+ *    openrouter (it went to zhipu before 0.9.0; SITELOOPER_PROVIDER=zhipu
+ *    restores that);
  * 4. no key at all → openrouter, so the key `doctor` asks for is the one the
  *    README's quick start sets.
  * Another provider's own key (OPENAI_API_KEY, NOVITA_API_KEY, …) never picks
@@ -239,10 +240,10 @@ export function defaultProviderChoice(
   if (zhipuKey) return { provider: LEGACY_DEFAULT_PROVIDER, source: `default: ${zhipuKey} is set` };
   if (env.OPENROUTER_API_KEY) return { provider: 'openrouter', source: 'default: OPENROUTER_API_KEY is set' };
   if (env.SITELOOPER_API_KEY) {
-    return { provider: LEGACY_DEFAULT_PROVIDER, source: 'default: SITELOOPER_API_KEY is set and no provider is named (the pre-0.4.0 default)' };
+    return { provider: DEFAULT_PROVIDER, source: 'default: SITELOOPER_API_KEY is set and no provider is named (set SITELOOPER_PROVIDER=zhipu for a Z.ai key)' };
   }
   if (file.apiKey) {
-    return { provider: LEGACY_DEFAULT_PROVIDER, source: 'default: the config file has an apiKey and no provider (the pre-0.4.0 default)' };
+    return { provider: DEFAULT_PROVIDER, source: 'default: the config file has an apiKey and no provider (set SITELOOPER_PROVIDER=zhipu for a Z.ai key)' };
   }
   return { provider: DEFAULT_PROVIDER, source: 'default: no provider named and no API key set' };
 }
