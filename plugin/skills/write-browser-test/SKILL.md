@@ -51,14 +51,20 @@ Rules that decide whether the recording compiles well:
 
 ```sh
 sitelooper init        # once per project: writes sitelooper.config.json
-sitelooper --session t1 --learn open http://localhost:3000
-sitelooper --session t1 var runid=demo
-sitelooper --session t1 do 'Sign in as {{env:TEST_USER}} using {{env:TEST_PASSWORD}} and verify the dashboard opens'
-sitelooper --session t1 do "Create a ticket titled 'demo Bench'; verify it appears in the list and report its id"
-sitelooper --session t1 assert "the ticket list shows 'demo Bench' with status Open"
-sitelooper --session t1 stop --save-flow ticket
-sitelooper flow export ticket --out .sitelooper/procedures.json
+sitelooper record ticket http://localhost:3000
+sitelooper var runid=demo
+sitelooper do 'Sign in as {{env:TEST_USER}} using {{env:TEST_PASSWORD}} and verify the dashboard opens'
+sitelooper do "Create a ticket titled 'demo Bench'; verify it appears in the list and report its id" --output ticket_id
+sitelooper assert "the ticket list shows 'demo Bench' with status Open"
+sitelooper save
 ```
+
+`record` starts a learning session named after the flow and makes it current, so later commands need
+no `--session`. Use `--output <key>` on the `do` that reports a value the test or a later step needs:
+the agent must report it under exactly that key, the step fails if it does not, and the compiled
+test gets it as a typed output (`outputs.ticket_id`). `save` stops the session and saves the flow;
+in a project it also writes the bundle to `.sitelooper/flows/ticket.json`, so there is no separate
+export step. (`flow export ticket --out <file>` writes a bundle to a path you choose.)
 
 To see the saved flow replay before compiling it, run it in a fresh session with a new run id:
 `sitelooper --session t2 run ticket --var runid=demo2` (add `--record` for a video, written on
@@ -74,19 +80,23 @@ cleaner if you get it right now.
 
 `build` needs fresh state before each run. Ask the user which applies:
 
-- A command that resets the app's data: `--reset-cmd "npm run reset:e2e"`, or `resetCommand` in
-  `sitelooper.config.json`. With it, `build` also converges: it re-records any step the compiler
+- A command that resets the app's data: `isolation: { "reset": "npm run reset:e2e" }` in
+  `sitelooper.config.json` (`init` fills it in when the project has a reset or seed script), or
+  `--reset-cmd "npm run reset:e2e"`. With it, `build` also converges: it re-records any step the compiler
   refuses or the spec fails on (up to 2 rounds; this calls the model for those steps only).
-- Playwright fixtures that already create fresh data: `--fixture-isolation`.
+- Playwright fixtures that already create fresh data: `isolation: "fixtures"` in the config, or
+  `--fixture-isolation`.
 
 ```sh
-sitelooper build ticket --var runid=test-{n} --reset-cmd "npm run reset:e2e"
-npx playwright test tests/sitelooper/ticket.spec.ts
+sitelooper build ticket --var runid=test-{n}
+npx playwright test
 ```
 
-`{n}` becomes the run number, so the three readiness runs use distinct values. Readiness means
+`npx playwright test` needs no environment: an input such as `runid` takes `RUNID` when set and a
+fresh value when not. `{n}` becomes the run number, so the three readiness runs use distinct values. Readiness means
 three clean, retry-free runs with every step executed, no skip and no locator fallback deciding
-what a run acts on. Evidence goes to `<name>.readiness.json`.
+what a run acts on. Evidence goes to `<name>.readiness.json`. To re-run the gate later on an
+existing spec: `sitelooper verify tests/sitelooper/ticket.flow.ts --var runid=test-{n}`.
 
 - <!-- fragment:exit-codes -->Exit codes: `0` success; `1` agent or recording failure (an instruction failed or was blocked); `2` unavailable (missing browser, model key, Playwright, network or setup); `3` replay did not converge; `4` compiled spec or readiness failed; `5` invalid usage (unknown or missing argument or flag, bad value, invalid config).<!-- /fragment:exit-codes -->
 - A refusal prints a diagnostic with a code (for example `needs-rerecord`, `demoted-pin`,
@@ -105,11 +115,16 @@ changes but is large and not meant to be read. A recompile keeps the file's styl
 
 Tell the user what was produced and what to commit:
 
-- `tests/sitelooper/ticket.flow.ts`: generated. sitelooper refreshes it on every compile. A readable
-  one is still generated: change it by re-recording, not by editing it.
-- `tests/sitelooper/ticket.spec.ts`: theirs. Add business assertions and fixtures here; recompiling
-  never overwrites it.
-- `.sitelooper/procedures.json` and `sitelooper.config.json`: needed to recompile on another machine.
+- `tests/sitelooper/ticket.spec.ts`: theirs. It starts as five lines
+  (`import { test, expect } from './ticket.flow'`, then `test('ticket', async ({ flow }) => { const
+  outputs = await flow.run(); })`). Add business assertions on `outputs` and fixtures here;
+  recompiling never overwrites it.
+- `tests/sitelooper/ticket.flow.ts`: generated steps. sitelooper refreshes it on every compile. A
+  readable one is still generated: change it by re-recording, not by editing it.
+- `tests/sitelooper/ticket.flow.data.ts` and `tests/sitelooper/_sitelooper/runtime-<hash>.ts`:
+  generated recording data and the shared replay engine. Commit them; do not edit them.
+- `.sitelooper/flows/ticket.json` and `sitelooper.config.json`: needed to recompile on another
+  machine.
 - In CI the spec runs under plain `npx playwright test`. The environment needs the variables the
   `{{env:...}}` markers name (the spec checks them), not an LLM key.
 
