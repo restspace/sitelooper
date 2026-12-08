@@ -68,7 +68,7 @@ describe('CLI subprocess contracts', () => {
     fs.appendFileSync(first.json.specFile, '\n// keep this assertion\n');
     bundle('demoted');
     const refused = run(['compile', file, '--overwrite-spec']);
-    expect(refused.status).toBe(2);
+    expect(refused.status).toBe(1);
     expect(refused.json.nextActions[0]).toMatchObject({ command: 'rerecord', args: [file, '01-open'] });
     const allowed = run(['compile', file, '--allow-demoted']);
     expect(allowed.status).toBe(0);

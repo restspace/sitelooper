@@ -280,8 +280,8 @@ export function clearSecretLedger(): void {
  * Everything above protects a value that arrived as a marker. Nothing
  * protected one that arrived as itself: fwrd83's caller ran
  * `sitelooper do "… password $APP_PASSWORD …"`, the shell expanded it, and
- * `bench-pass-1234` went into the flow, the skills, script.jsonl, the flow
- * runs and the compiled `v2: 'bench-pass-1234'` (requiredEnvNames []). fwod79's
+ * the seed password went into the flow, the skills, script.jsonl, the flow
+ * runs and the compiled `v2: '<seed password>'` (requiredEnvNames []). fwod79's
  * model typed "password 'admin'" itself. So a literal that EQUALS the value of
  * a credential-named environment variable is rewritten to `{{env:NAME}}` —
  * in a `do` instruction (server.ts) and in a fill/type value (tools.ts) —
@@ -431,7 +431,7 @@ export function literalCredentialsIn(value: unknown, env: NodeJS.ProcessEnv = pr
  * `value` (any JSON-shaped structure) with every UNAMBIGUOUS credential value
  * standing as a token rewritten to its `{{env:NAME}}` marker — the compiler's
  * repair of a flow recorded before its caller used the marker (round 48's
- * corpus: fwsi1-6 carry `bench-admin-pass` in the clear). Non-mutating; the
+ * corpus: fwsi1-6 carry the seed admin password in the clear). Non-mutating; the
  * names rewritten, never the values. Ambiguous values are left alone: which of
  * two variables a bare `admin` meant is not a question a string can answer.
  */

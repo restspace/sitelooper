@@ -58,7 +58,7 @@ typed outputs. Keys match `[a-z][a-z0-9_]*`. Credential-like values are never ou
 sets. `save_flow` and `build_start` are deprecated aliases of `finish_recording` and `build`.
 
 A tool result has `isError: true` when the CLI exits 1, 2, 3, 4 or 5. The text says what the code means:
-`0` success, `1` agent or recording failure, `2` unavailable or invalid input, `3` replay did not
+`0` success, `1` agent or recording failure, `2` unavailable (browser, key, Playwright or setup), `3` replay did not
 converge, `4` compiled spec or readiness failure, `5` invalid usage.
 
 ## Jobs

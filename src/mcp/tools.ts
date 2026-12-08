@@ -34,7 +34,7 @@ export const TOOL_NAMES = [
 const EXIT_MEANING: Record<number, string> = {
   0: 'success',
   1: 'agent/recording failure',
-  2: 'unavailable or invalid input',
+  2: 'unavailable (browser, key, Playwright or setup)',
   3: 'replay did not converge',
   4: 'compiled spec or readiness failed',
   5: 'invalid usage',
