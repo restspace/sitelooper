@@ -76,7 +76,8 @@ describe('noteProbe, executed: a live url lacking a literal query key arms no pr
   const at = (url: string) => ({ url: () => url });
 
   it('the step emits the noteProbe call', () => {
-    expect(source).toContain(`noteProbe(run, '05-set', page, p, '${VIEW}'`);
+    // the recorded view, on the run's origin (emit-origin.ts)
+    expect(source).toContain(`noteProbe(run, '05-set', page, p, (RUN_ORIGIN + '${VIEW.slice(ORIGIN.length)}')`);
   });
 
   it('the fwgr92-fc shape: the plain dashboard (no editview) is another view — dropped and said', () => {

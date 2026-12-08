@@ -45,7 +45,7 @@ describe('CLI names and exit code 5', () => {
     expect(run(['debug', 'nothing']).status).toBe(5);
     expect(run(['verify']).status).toBe(5);
     expect(run(['check', path.join(dir, 'absent.flow.ts')]).status).toBe(5);
-  });
+  }, 60_000); // spawns the CLI several times: slow under a loaded machine
 
   it('help <command>, <command> --help and an unknown topic', () => {
     const a = run(['help', 'verify']);

@@ -271,6 +271,15 @@ const ALLOWLIST: Record<string, { hits: string[]; answers: string }> = {
     answers: 'tokenises prose for proseIdentifiers (digitDominant judges each token), and skips a url scheme (syntax) so a host is never cited',
   },
   'src/daemon/diff.ts': { hits: ['[a-z0-9-]*'], answers: 'parses an aria-snapshot role name (syntax)' },
+  'src/shared/declared-outputs.ts': {
+    hits: ['[a-z0-9_]*'],
+    answers: 'the grammar of a `do --output` key the caller types (^[a-z][a-z0-9_]*$), checked before a daemon starts (syntax) — never a judgment about a value on the page',
+  },
+  'src/spec/outputs.ts': {
+    hits: ['[A-Za-z0-9_]*', '[A-Za-z0-9_$]*'],
+    answers:
+      'matches a whole {{env:NAME}} / {{totp:NAME}} credential marker (the marker grammar), and decides whether an output key can be written as a bare property name in the emitted Outputs type (JS identifier syntax)',
+  },
   'src/skills/app-minted-url.ts': {
     hits: ['[a-z0-9+.-]*'],
     answers: 'splits a stored url pattern at its scheme (syntax) to rewrite an app-minted path position; which position is minted is decided by recording evidence, never by its shape',

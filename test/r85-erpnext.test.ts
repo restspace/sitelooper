@@ -136,13 +136,14 @@ describe('fwen3-luna 01-signin: a detour the recording took after a redirected g
   it('the artifact guards the same segment with the same verdict, and still parses', () => {
     const source = emitStep(skills, '01-signin', params);
     const body = stepBodies(source);
-    expect(body).toContain(`if (detourGiven('${EN}/login', '${EN}/app/home', page.url(), p)) {`);
-    expect(body).toContain(`logWarning('01-signin ' + detourSkippedNote('${skills[1].id}', '${EN}/login', page.url()));`);
+    expect(body).toContain("if (detourGiven((RUN_ORIGIN + '/login'), (RUN_ORIGIN + '/app/home'), page.url(), p)) {");
+    expect(body).toContain(`logWarning('01-signin ' + detourSkippedNote('${skills[1].id}', (RUN_ORIGIN + '/login'), page.url()));`);
     // exactly one segment is guarded, and its own gate is inside the guard
     expect(body.match(/if \(detourGiven\(/g)).toHaveLength(1);
     const guard = body.indexOf('if (detourGiven(');
-    const gate = body.indexOf(`await preconditionGate('${EN}/app/home'`);
-    const nextGate = body.indexOf(`await preconditionGate('${skills[2].preconditions.urlPattern}'`);
+    const gate = body.indexOf("await preconditionGate((RUN_ORIGIN + '/app/home')");
+    expect(skills[2].preconditions.urlPattern.startsWith(EN)).toBe(true);
+    const nextGate = body.indexOf(`await preconditionGate((RUN_ORIGIN + '${skills[2].preconditions.urlPattern.slice(EN.length)}')`);
     expect(guard).toBeGreaterThan(-1);
     expect(gate).toBeGreaterThan(guard);
     expect(nextGate).toBeGreaterThan(gate);
@@ -307,7 +308,7 @@ describe('fwen3-luna 03-create: a goto landing the recording itself was given is
     const source = emitStep(skills, '03-create', { v1: '{{runid}}', v2: '{{runid}} Bench Customer' }, ['runid']);
     const body = stepBodies(source);
     expect(body).toContain(", { 'customer_name': `[\"like\",\"%=${p.v2}%\"]` }); if (landing) throw new Error(landing); }");
-    expect(body).toContain('navigationTarget(`http://127.0.0.1:8100/app/customer?customer_name=%3D${p.v2}`');
+    expect(body).toContain('navigationTarget(`${RUN_ORIGIN}/app/customer?customer_name=%3D${p.v2}`');
     // a goto the recording saw answered as sent carries nothing
     expect(body).toMatch(/landingVerdictWithFacts\(siteFactsAt\(landed\), nav\d+\.url, landed, '03-create s_\w+\/1'\); if/);
     expect(syntaxErrors(source)).toEqual([]);

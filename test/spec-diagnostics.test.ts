@@ -284,7 +284,7 @@ describe('compileFlow: a demoted pin refuses to write', () => {
     // and the step's own failure says it too. The click was recorded on the form it started on
     // (`id=21` where the segment's start says `id=:id`: one page), so it is no navigation and has
     // no fallback to its recorded url (recover.ts recordedAsNavigation).
-    expect(source).toContain(`'08-open s_c86522/1 target', { stayOnOrigin: 'http://127.0.0.1:8069', waitMs: RESOLVE_WAIT_MS }, { drift: run.drift }, 'it is pinned to the demoted procedure s_c86522`);
+    expect(source).toContain(`'08-open s_c86522/1 target', { stayOnOrigin: RUN_ORIGIN, waitMs: RESOLVE_WAIT_MS }, { drift: run.drift }, 'it is pinned to the demoted procedure s_c86522`);
   });
 });
 
