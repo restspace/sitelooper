@@ -53,6 +53,9 @@ import {
 } from './spec/rerecord.js';
 import os from 'node:os';
 import { shellExpansionRefusal } from './shared/shell-expansion.js';
+import { clearCurrentSession, dropStaleCurrentSession, resolveSession, sessionNote, writeCurrentSession } from './cli/session.js';
+import { UsageError, exportSavedFlow, flowLookup, parseRecordArgs, parseSaveArgs, stageRunBundle } from './cli/record.js';
+import { launchFlagWarnings, noteLaunchWarnings, withLaunchWarnings } from './cli/launch-flags.js';
 
 const USAGE = `sitelooper ? author browser tests with an agent; run compiled tests with Playwright
 
@@ -78,7 +81,10 @@ Authoring:
   peek [--selector <css>] [--interactive]
   screenshot [path]
   var <name>=<value>
-  session list | stop [--all] [--save-flow <name>]
+  session list | stop [--all] [--save-flow <name> [--no-export]]
+      # in a project, --save-flow also exports <bundleDir>/<name>.json; --no-export skips that
+  record <name> <url> [--session S]          # start a learning session (default: <name>), open <url>, make it current
+  save [<name>]                             # stop the current session, saving its flow (default: the record name)
   --version                                # print the installed version
 
 Compile and verify (no daemon or model):
@@ -244,6 +250,7 @@ function parseArgv(argv: string[]): ParsedArgs {
     'json',
     'learn',
     'no-escalate',
+    'no-export',
     'progress',
     'record',
     'script',
@@ -349,20 +356,17 @@ async function applyBrowserFlags(
   return null;
 }
 
-/** A session keeps the browser it launched with: say so when a flag asked for another. */
-async function warnIfSessionBrowserDiffers(conn: net.Socket, session: string, wanted: import('./execution/browser.js').BrowserProfile): Promise<void> {
+/** The browser a running session launched with (null when it does not say): a session keeps it. */
+async function runningBrowser(conn: net.Socket): Promise<import('./execution/browser.js').BrowserProfile | null> {
   const res = await request(conn, 'config', {}).catch(() => null);
-  const running = (res?.data as { browser?: import('./execution/browser.js').BrowserProfile } | undefined)?.browser;
-  if (!running) return;
-  const size = (p: typeof wanted) => `${p.viewport.width}x${p.viewport.height}${p.device ? ` (${p.device})` : ''}`;
-  if (size(running) !== size(wanted)) {
-    console.error(`sitelooper: session "${session}" is already running at ${size(running)}; --viewport/--device apply when a session starts — stop it first (sitelooper stop --session ${session}) to use ${size(wanted)}`);
-  }
+  return (res?.data as { browser?: import('./execution/browser.js').BrowserProfile } | undefined)?.browser ?? null;
 }
 
 async function connectOrSpawn(
   session: string,
   opts: { headed: boolean; record: boolean; script: boolean; learn: boolean },
+  /** Called with the ping of a daemon that was already running (not one this call spawned). */
+  onRunning?: (ping: PingInfo) => void,
 ): Promise<net.Socket> {
   const sock = socketPath(session);
   let running: { conn: net.Socket; ping: PingInfo } | null = null;
@@ -380,6 +384,7 @@ async function connectOrSpawn(
       running.conn.destroy();
       throw new Error(mismatch);
     }
+    onRunning?.(running.ping);
     return running.conn;
   }
   const serverPath = fileURLToPath(new URL('./daemon/server.js', import.meta.url));
@@ -474,7 +479,7 @@ let activeCommand = 'command';
 
 /** The versioned result document: what `--json` prints and what `--report` writes. */
 function envelope(data: object, stage: string, outcome: string, nextActions: Array<{ command: string; args: string[]; step?: string }> = []): object {
-  return { ...data, schemaVersion: 1, stage, outcome, nextActions };
+  return { ...withLaunchWarnings(data), schemaVersion: 1, stage, outcome, nextActions };
 }
 
 function emitJson(data: object, stage: string, outcome: string, nextActions: Array<{ command: string; args: string[]; step?: string }> = []): void {
@@ -542,15 +547,16 @@ function emitCommandJson(data: object): void {
   emitJson(data, activeCommand, outcome);
 }
 
-function fail(message: string, code: 1 | 2 = 2): never {
-  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: code === 2 ? 'unavailable' : 'failed', message } }, 'command', code === 2 ? 'unavailable' : 'failed');
+function fail(message: string, code: 1 | 2 | 5 = 2): never {
+  const kind = code === 5 ? 'invalid-usage' : code === 2 ? 'unavailable' : 'failed';
+  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: kind, message } }, 'command', code === 5 ? 'invalid' : kind);
   console.error(`sitelooper: ${message}`);
   process.exit(code);
 }
 
 function printResult(res: ResultFrame, json: boolean): unknown {
   if (!res.ok) fail(res.error ?? 'unknown error', res.errorKind === 'infra' ? 2 : 1);
-  if (json) console.log(JSON.stringify(res.data, null, 2));
+  if (json) console.log(JSON.stringify(withLaunchWarnings(res.data), null, 2));
   return res.data;
 }
 
@@ -574,7 +580,15 @@ async function main(): Promise<void> {
     process.exit(command ? 0 : 2);
   }
 
-  const session = validateSessionName(String(flags.get('session') ?? 'default'));
+  // --session > SITELOOPER_SESSION > the current session (record) > default; see cli/session.ts.
+  let resolvedSession = (() => {
+    try {
+      return resolveSession({ flag: flags.get('session') });
+    } catch (err) {
+      return fail((err as Error).message, 5);
+    }
+  })();
+  let session = resolvedSession.name;
   const json = flags.has('json');
   const verbose = flags.has('verbose');
   // --progress streams the agent's actions to stderr without the full --verbose
@@ -674,7 +688,20 @@ async function main(): Promise<void> {
     await listSessions(json);
     return;
   }
-  if (command === 'stop') {
+  if (command === 'save') {
+    // `save [<name>]` is `stop --save-flow <name>` for the resolved session (cli/record.ts).
+    if (flags.has('all')) fail('save stops one session; to stop them all use stop --all', 5);
+    try {
+      flags.set('save-flow', parseSaveArgs(positional, session, resolvedSession.current));
+    } catch (err) {
+      if (err instanceof UsageError) fail(err.message, 5);
+      throw err;
+    }
+  }
+  if (command === 'stop' && flags.has('no-export') && !flags.get('save-flow')) fail('--no-export goes with --save-flow <name>', 5);
+  if (command === 'stop' || command === 'save') {
+    const note = flags.has('all') ? null : sessionNote(resolvedSession);
+    if (note) console.error(note);
     // --all includes the default session outright: a daemon that never wrote a
     // file has no session directory to be found by (sessionNames).
     const names = flags.has('all') ? sessionNames({ includeDefault: true }) : [session];
@@ -686,6 +713,7 @@ async function main(): Promise<void> {
       } catch {
         results.push({ session: name, status: 'not-running' });
         if (!json && !flags.has('all')) console.log(`not running: ${name}`);
+        clearCurrentSession({ onlyIf: name });
         continue;
       }
       try {
@@ -706,7 +734,18 @@ async function main(): Promise<void> {
         const res = await request(conn, 'stop', { saveFlow: flags.get('save-flow') || undefined }, undefined, stopTimeout);
         if (!res.ok) throw new Error(res.error ?? 'stop failed');
         const data = res.data as { preempted?: boolean; videos?: string[]; flow?: { path?: string; name?: string; steps?: number; vars?: string[]; warnings?: string[]; error?: string } } | undefined;
-        results.push({ ...data, session: name, status: data?.flow?.error ? 'failed' : 'stopped' });
+        clearCurrentSession({ onlyIf: name });
+        // Inside a project the saved flow is also exported to <bundleDir>/<name>.json (--no-export skips it).
+        let bundle: { file: string; missingSkills: string[] } | null = null;
+        let bundleError: string | undefined;
+        if (data?.flow?.path && !data.flow.error && flags.get('save-flow')) {
+          try {
+            bundle = exportSavedFlow({ name: String(flags.get('save-flow')), flowPath: data.flow.path, noExport: flags.has('no-export') });
+          } catch (err) {
+            bundleError = (err as Error).message;
+          }
+        }
+        results.push({ ...data, session: name, status: data?.flow?.error ? 'failed' : 'stopped', ...(bundle ? { bundle } : {}), ...(bundleError ? { bundleError } : {}) });
         if (!json) {
           console.log(`stopped: ${name}${data?.preempted ? ' (interrupted a running instruction)' : ''}`);
           for (const video of data?.videos ?? []) console.log(`  video: ${video}`);
@@ -715,7 +754,10 @@ async function main(): Promise<void> {
             console.log(`  flow "${data.flow.name}" saved: ${data.flow.steps} step(s)${data.flow.vars?.length ? `, vars ${data.flow.vars.join(', ')}` : ''} → ${data.flow.path}`);
             for (const w of data.flow.warnings ?? []) console.error(`  warning: ${w}`);
           }
+          if (bundle) console.log(`  bundle: ${bundle.file}`);
         }
+        if (bundle?.missingSkills.length) console.error(`  warning: the bundle is incomplete; missing procedures: ${bundle.missingSkills.join(', ')}`);
+        if (bundleError) console.error(`  warning: the flow was saved but its bundle was not exported: ${bundleError}`);
       } catch (err) {
         results.push({ session: name, status: 'failed', error: (err as Error).message });
         console.error(`sitelooper: could not stop ${name}: ${(err as Error).message}`);
@@ -724,21 +766,69 @@ async function main(): Promise<void> {
       }
     }
     const failed = results.some((result) => result.status === 'failed');
-    if (json) emitJson({ sessions: results, artifacts: results.flatMap((r) => r.flow?.path ? [r.flow.path] : []) }, 'recorded', failed ? 'failed' : 'success');
-    if (failed) process.exit(1);
+    // `save` saved nothing when its session was not running: a failure, not a quiet success.
+    const unsaved = command === 'save' && results.every((r) => r.status === 'not-running');
+    const artifacts = results.flatMap((r) => [...(r.flow?.path ? [r.flow.path] : []), ...(r.bundle ? [(r.bundle as { file: string }).file] : [])]);
+    if (unsaved && !json) console.error(`sitelooper: session "${session}" is not running; nothing was saved`);
+    if (json) emitJson({ sessions: results, artifacts }, 'recorded', failed || unsaved ? 'failed' : 'success');
+    if (failed || unsaved) process.exit(1);
     return;
   }
 
+  if (command === 'record') {
+    // `record <name> <url>`: its own session (default <name>), learning on; see cli/record.ts.
+    try {
+      const args = parseRecordArgs(positional, flags);
+      session = args.session;
+      resolvedSession = { name: session, source: 'flag', current: resolvedSession.current };
+    } catch (err) {
+      if (err instanceof UsageError) fail(err.message, 5);
+      throw err;
+    }
+  } else if (resolvedSession.source === 'current') {
+    // A current-session file whose session has gone is dropped, not revived.
+    resolvedSession = await dropStaleCurrentSession(resolvedSession);
+    session = resolvedSession.name;
+  }
+  const implicit = sessionNote(resolvedSession);
+  if (implicit) console.error(implicit);
+  if (command === 'run' && positional[0]) {
+    // A flow found in a bundle (a path, <bundleDir>/<name>.json, or the legacy
+    // snapshot holding it) replays with that bundle's procedures, staged in a
+    // scratch store; a flow in the user store replays as before.
+    const staged = (() => {
+      try {
+        return stageRunBundle(positional[0], flowLookup(loadProjectConfig()));
+      } catch (err) {
+        return fail((err as Error).message, 5);
+      }
+    })();
+    if (staged) {
+      process.env.SITELOOPER_SKILLS = '1';
+      process.env.SITELOOPER_SKILLS_DIR = staged.skillsDir;
+      positional[0] = staged.flowFile;
+      console.error(`run: using the bundle ${staged.bundleFile}`);
+    }
+  }
   const requestedBrowser = await applyBrowserFlags(flags, command === 'run' ? positional[0] : undefined).catch((err) => fail((err as Error).message, 2));
-  const conn = await connectOrSpawn(session, {
-    headed: flags.has('headed'),
-    record: flags.has('record'),
-    script: flags.has('script'),
-    // `run <flow>` replays from the skill store and has nothing to replay
-    // without one (runFlow's "no skill store" on every step), so it asks for one.
-    learn: flags.has('learn') || command === 'run',
-  }).catch((err) => fail(err.message));
-  if (requestedBrowser) await warnIfSessionBrowserDiffers(conn, session, requestedBrowser);
+  let runningPing: PingInfo | null = null;
+  const conn = await connectOrSpawn(
+    session,
+    {
+      headed: flags.has('headed'),
+      record: flags.has('record'),
+      script: flags.has('script'),
+      // `run <flow>` replays from the skill store and has nothing to replay
+      // without one (runFlow's "no skill store" on every step), so it asks for one.
+      learn: flags.has('learn') || command === 'run' || command === 'record',
+    },
+    (ping) => (runningPing = ping),
+  ).catch((err) => fail(err.message));
+  // Launch-only flags given to a session that was already running: one warning each (cli/launch-flags.ts).
+  if (runningPing) {
+    const running = requestedBrowser ? await runningBrowser(conn) : undefined;
+    noteLaunchWarnings(launchFlagWarnings({ flags, session, ping: runningPing, wanted: requestedBrowser, running }));
+  }
 
   try {
     switch (command) {
@@ -932,6 +1022,18 @@ async function main(): Promise<void> {
           console.log(`${data.flow}: ${data.passed}/${data.total} steps, ${(data.wallMs / 1000).toFixed(1)}s${data.repinned ? `, ${data.repinned} step(s) re-pinned` : ''} — ${data.status}`);
         }
         process.exit(data.status === 'success' ? 0 : 1);
+        break;
+      }
+
+      case 'record': {
+        const [flowName, url] = positional;
+        const data = printResult(await request(conn, 'open', { url }, onProgress), false) as { url: string; title: string };
+        const file = writeCurrentSession({ session, flow: flowName });
+        if (json) emitJson({ session, flow: flowName, url: data.url, title: data.title, currentSessionFile: file }, 'recording', 'started');
+        else {
+          console.log(`recording "${flowName}" in session ${session}: ${data.title} - ${data.url}`);
+          console.log(`next: sitelooper do "<one outcome and its check>" ... then sitelooper save`);
+        }
         break;
       }
 
@@ -1246,7 +1348,7 @@ function compileOutDir(target: string, flags: Map<string, string | boolean>, out
 function compileOptions(target: string, flags: Map<string, string | boolean>, project: ReturnType<typeof loadProjectConfig>) {
   return {
     outDir: compileOutDir(target, flags, project.outputDir),
-    snapshotFile: fs.existsSync(project.snapshotFile) ? project.snapshotFile : undefined,
+    ...flowLookup(project),
     allowDemoted: flags.has('allow-demoted'),
     overwriteSpec: flags.has('overwrite-spec'),
     style: styleFlag(flags),
@@ -1381,7 +1483,7 @@ function readinessCommand(file: string, flags: Map<string, string | boolean>, js
     requiredInputs: config.requiredVars,
     negativeSpec: flags.get('negative-spec') ? path.resolve(String(flags.get('negative-spec'))) : config.negativeSpec,
     ...(flags.has('faults') ? { faults: flags.get('faults') === 'all' ? ('all' as const) : ('step' as const) } : {}),
-    snapshotFile: fs.existsSync(config.snapshotFile) ? config.snapshotFile : undefined,
+    ...flowLookup(config),
     onProgress: onProgress ?? ((m: string) => console.error(m)),
   });
   if (json) emitJson({ style: compilation?.style ?? fileStyle(file), ...extra, ...(compilation ? { compilation } : {}), readiness: result }, result.state, result.outcome);
@@ -1481,7 +1583,7 @@ async function convergeLoop(positional: string[], flags: Map<string, string | bo
   if (!Number.isInteger(rerecordRuns) || rerecordRuns < 1) fail('--rerecord-runs takes a positive integer', 2);
   const resetCmd = flags.get('reset-cmd') ? String(flags.get('reset-cmd')) : config.resetCommand;
   const say = (m: string) => console.error(m);
-  const snapshotFile = fs.existsSync(config.snapshotFile) ? config.snapshotFile : undefined;
+  const lookup = flowLookup(config);
   // Resolved once, before the first compile writes anything: a readable file
   // named as the target stays the target (and its directory the output) every round.
   const options = compileOptions(positional[0], flags, config);
@@ -1501,7 +1603,7 @@ async function convergeLoop(positional: string[], flags: Map<string, string | bo
       sub.set('runs', String(o.runs));
       if (o.outputs.length) {
         // The step's own instruction, plus the values a later step uses: a re-record that never reads them cannot publish them (fwod88-cv2).
-        const base = resolveRerecordInput(positional[0], snapshotFile).flow.steps.find((st) => st.id === step)?.instruction ?? '';
+        const base = resolveRerecordInput(positional[0], lookup).flow.steps.find((st) => st.id === step)?.instruction ?? '';
         sub.set('instruction', `${base}\n\nA later step of this flow uses these values, so before you report, read each one from the page with \`read\` (label=<name>) and report it under exactly this name: ${o.outputs.join(', ')}.`);
       }
       const { ok, payload } = await rerecordFlow([positional[0], step], sub, json, onProgress, false);
@@ -2300,7 +2402,7 @@ async function rerecordFlow(
   if (!nameOrPath || !stepId) fail(usage, 2);
 
   const projectConfig = loadProjectConfig();
-  const input = resolveRerecordInput(nameOrPath, fs.existsSync(projectConfig.snapshotFile) ? projectConfig.snapshotFile : undefined);
+  const input = resolveRerecordInput(nameOrPath, flowLookup(projectConfig));
   const { file } = input;
   let flow = input.flow;
   try {
@@ -2435,7 +2537,7 @@ async function rerecordFlow(
       recompiled = recompileAfterRerecord(input, {
         style: styleFlag(flags),
         outDir: compileOutDir(nameOrPath, flags, projectConfig.outputDir),
-        snapshotFile: fs.existsSync(projectConfig.snapshotFile) ? projectConfig.snapshotFile : undefined,
+        ...flowLookup(projectConfig),
       });
     } catch (err) {
       console.error(`  warning: the re-record succeeded but recompiling failed: ${(err as Error).message}`);

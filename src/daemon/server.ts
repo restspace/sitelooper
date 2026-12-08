@@ -871,7 +871,15 @@ ${describeLeaks(leaks.slice(0, 6))}`);
       case 'ping':
         // The store rides on ping so the CLI can refuse to reuse a daemon
         // whose store is not the one the command wants (protocol.ts storeMismatch).
-        return { pid: process.pid, session: this.opts.session, learning: Boolean(this.browser.learn), skillsDir: this.browser.learn?.dir ?? null };
+        // `launch`: how it was started, so the CLI can say when a launch-only
+        // flag given now (--headed, --record, --script) cannot apply.
+        return {
+          pid: process.pid,
+          session: this.opts.session,
+          learning: Boolean(this.browser.learn),
+          skillsDir: this.browser.learn?.dir ?? null,
+          launch: { headed: Boolean(this.opts.headed || process.env.SITELOOPER_HEADED === '1'), record: this.browser.recording, script: Boolean(this.browser.script) },
+        };
 
       case 'open': {
         // A recording's session begins here: the scrub learns the origin's credential facts.
