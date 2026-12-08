@@ -248,8 +248,10 @@ The store is ~/.sitelooper/skills, or $SITELOOPER_PROCEDURES_DIR when set.
     group: 'Setup',
     usage: 'init [--force]',
     summary: 'create sitelooper.config.json for this project',
-    body: `Writes sitelooper.config.json in the current directory. With an existing config it refuses
-(exit 5); --force overwrites it. Configure a reset command or fixture isolation before build.`,
+    body: `Writes sitelooper.config.json in the current directory. It looks for a Playwright config
+(and its baseURL, used as targetUrl) and a reset or seed npm script (written as isolation.reset),
+prints what it found and what is still to fill in. With an existing config it refuses (exit 5);
+--force overwrites it. Set isolation (a reset command, or "fixtures") before build.`,
   },
   doctor: {
     group: 'Setup',

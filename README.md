@@ -79,31 +79,62 @@ sitelooper init          # writes sitelooper.config.json
 values that should change between runs with `var`. Here, `demo` becomes a `{{runid}}` slot:
 
 ```sh
-sitelooper --session ticket --learn open http://localhost:3000
-sitelooper --session ticket var runid=demo
-sitelooper --session ticket do "Sign in as {{env:TEST_USER}} using {{env:TEST_PASSWORD}} and verify the dashboard opens"
-sitelooper --session ticket do "Create a ticket titled 'demo Test'; verify it appears and report its id"
-sitelooper --session ticket assert "the ticket list shows 'demo Test' with status Open"
-sitelooper --session ticket stop --save-flow ticket
-sitelooper flow export ticket --out .sitelooper/procedures.json
+sitelooper record ticket http://localhost:3000
+sitelooper var runid=demo
+sitelooper do 'Sign in as {{env:TEST_USER}} using {{env:TEST_PASSWORD}} and verify the dashboard opens'
+sitelooper do "Create a ticket titled 'demo Test'; verify it appears and report its id" --output ticket_id
+sitelooper assert "the ticket list shows 'demo Test' with status Open"
+sitelooper save
 ```
+
+`record` starts a learning session named `ticket` and makes it the current one, so the commands
+after it need no `--session`. `--output ticket_id` declares the value the step reports: the agent
+must report it under exactly that name, and the compiled test gets it as a typed output.
+`save` stops the session and saves the flow. Inside a project it also writes the bundle (the flow
+and its procedures) to `.sitelooper/flows/ticket.json`. Outside a project, or to put a bundle at a
+path you choose, use `sitelooper flow export ticket --out <file>`.
 
 Build the test and run it:
 
 ```sh
-sitelooper build ticket --var runid=test-{n} --reset-cmd "npm run reset:e2e"
-# or, if your Playwright fixtures already prepare fresh data:
-# sitelooper build ticket --var runid=test-{n} --fixture-isolation
-# with a reset command, build converges by default (2 rounds): it re-records the steps a refusal or
-# a failing spec names (the model works those steps only). Tune or opt out:
-# sitelooper build ticket --var runid=test-{n} --reset-cmd "npm run reset:e2e" --converge 3 [--rerecord-runs 2] [--json]
-# sitelooper build ticket --var runid=test-{n} --reset-cmd "npm run reset:e2e" --no-converge
-npx playwright test tests/sitelooper/ticket.spec.ts
+sitelooper build ticket --var runid=test-{n}
+npx playwright test
 ```
 
-`ticket.flow.ts` is generated: it holds the procedures, a typed input/output API, named steps and
-effect checks. `ticket.spec.ts` belongs to you. Add business assertions and fixtures there, and
-recompiling will never overwrite it.
+`build` compiles the flow and proves it with three clean runs. It needs fresh state before each
+run: set `isolation` in `sitelooper.config.json` (`init` fills in a reset script it finds), or pass
+`--reset-cmd "npm run reset:e2e"` or `--fixture-isolation`. With a reset command, build also
+converges: it re-records the steps a refusal or a failing spec names (2 rounds; the model works
+those steps only). Tune it with `--converge N`, or turn it off with `--no-converge`.
+
+`npx playwright test` needs no environment variables. A flow input such as `runid` takes the
+`RUNID` variable when it is set and a fresh value when it is not. Set `RUNID` to pin one.
+
+`build` writes these files into `tests/sitelooper/`:
+
+- `ticket.spec.ts` is yours. It starts as five lines, and recompiling never overwrites it:
+
+  ```ts
+  import { test, expect } from './ticket.flow';
+
+  test('ticket', async ({ flow }) => {
+    const outputs = await flow.run();
+    expect(outputs.ticket_id).toBeTruthy();
+    // Your assertions. sitelooper never rewrites this file.
+  });
+  ```
+
+  `flow` is a Playwright fixture. It sets the test timeout, the recorded browser and viewport, and
+  attaches the drift report. `flow.run(vars?)` returns the declared outputs.
+- `ticket.flow.ts` is generated: the named steps, the typed input and output API, the effect
+  checks and the `test` fixture.
+- `ticket.flow.data.ts` is generated: the recording data the steps read.
+- `_sitelooper/runtime-<hash>.ts` is generated: the replay engine, named by the hash of its text and
+  shared by every flow compiled with the same engine. Old ones are removed on compile.
+
+The set needs only `@playwright/test`. Commit all of it, plus `sitelooper.config.json` and the
+bundle in `.sitelooper/flows/`, which another machine needs to recompile. Do not edit the generated
+files; re-record or repair instead.
 
 ## Why an agent's own script doesn't rerun
 
@@ -137,12 +168,12 @@ sitelooper treats the recording as evidence to compile, not text to replay:
 
 ### Readiness means running the emitted code
 
-`build <flow-or-bundle>` compiles the flow and runs the readiness gate. `check <name.flow.ts>
---ready` runs the same gate on an existing artifact. Plain `compile` works offline, and plain
+`build <flow-or-bundle>` compiles the flow and runs the readiness gate. `verify <name.flow.ts>`
+runs the same gate on an existing artifact. Plain `compile` works offline, and plain
 `check` runs the spec once.
 
 `build` also converges by default when a reset command is available (`--reset-cmd` or
-`resetCommand` in the project config): it runs the compiled spec once and, if the compile is
+`isolation.reset` in the project config): it runs the compiled spec once and, if the compile is
 refused, the spec fails, or it passes only through a blocking locator fallback (below), re-records
 the step it names (2 rounds; `--converge N` sets the
 count), then runs the readiness gate on the spec that passed. Without a reset command it cannot
@@ -177,7 +208,7 @@ recording saw change the app), and each of those runs must fail:
 
 ```sh
 sitelooper build ticket --var runid=test-{n} --reset-cmd "npm run reset:e2e" --faults
-sitelooper check tests/sitelooper/ticket.flow.ts --ready --var runid=test-{n} --reset-cmd "npm run reset:e2e" --faults all
+sitelooper verify tests/sitelooper/ticket.flow.ts --var runid=test-{n} --reset-cmd "npm run reset:e2e" --faults all
 ```
 
 A run that still passes names an action whose effect nothing in the spec checks, and readiness
@@ -196,8 +227,8 @@ assertion, and it reports `failureDetection: verified`. See
 that check impossible to skip. It takes a sentence and never acts on the page:
 
 ```sh
-sitelooper --session ticket assert "the order total is 370.00"
-sitelooper --session ticket assert "no error banner is showing"
+sitelooper assert "the order total is 370.00"
+sitelooper assert "no error banner is showing"
 ```
 
 The sentence is checked against the page now. Exit `0` means it held, `1` means it did not, and
@@ -230,29 +261,40 @@ file is yours, and recompiling never overwrites it. See
 
 ### Project configuration
 
-`sitelooper init` creates `sitelooper.config.json`. The nearest ancestor config supplies
-defaults, and CLI flags override them. Never put credentials in this file.
+`sitelooper init` creates `sitelooper.config.json`. It reads your Playwright config for `baseURL`
+(written as `targetUrl`) and your `package.json` scripts for a reset or seed script (written as
+`isolation.reset`), then prints what it found and what is left to fill in. An existing config is
+refused (exit 5) unless you pass `--force`. The nearest ancestor config supplies defaults, and CLI
+flags override them. Never put credentials in this file.
 
 ```json
 {
   "targetUrl": "http://localhost:3000",
-  "vars": { "runid": "test-{n}" },
-  "requiredVars": ["runid"],
-  "resetCommand": "npm run reset:e2e",
+  "vars": { "runid": { "value": "test-{n}", "required": true } },
+  "isolation": { "reset": "npm run reset:e2e" },
   "playwright": { "config": "playwright.config.ts", "project": "chromium" },
   "verificationRuns": 3,
   "outputDir": "tests/sitelooper",
-  "snapshotFile": ".sitelooper/procedures.json",
+  "bundleDir": ".sitelooper/flows",
   "style": "runtime"
 }
 ```
 
-`targetUrl` may be relative to Playwright's `baseURL`. A runtime-style spec still expects the
-origin it was recorded on: `SITELOOPER_TARGET_URL` moves only its first page load, and its URL checks
-compare the origin exactly. So record on the origin your CI serves, or use `--style readable`,
-whose URLs are relative. `fixtureIsolation: true` replaces the
-reset command. `flow export` bundles a flow with its pinned procedures so that another machine can
-compile it. Commit the bundle, the config and the generated files.
+- `isolation` is `"fixtures"` (your Playwright fixtures prepare fresh data) or
+  `{ "reset": "<command>" }`.
+- A `vars` value is a string or `{ "value", "required" }`.
+- `bundleDir` is where `save` puts one bundle per flow, `<bundleDir>/<name>.json`. A bundle holds a
+  flow and its pinned procedures, so another machine can compile it.
+- `targetUrl` may be relative to Playwright's `baseURL`.
+
+The older keys `resetCommand`, `fixtureIsolation`, `requiredVars` and `snapshotFile` still work.
+Giving two forms with different meanings, such as `isolation` and a different `resetCommand`, is
+an invalid config (exit 5). Commands that take a flow look for it as a path, then in `bundleDir`,
+then in the legacy `snapshotFile`, then in your user store.
+
+A runtime-style spec does not pin the origin it was recorded on. Its URLs resolve against the
+origin you run it on: `SITELOOPER_TARGET_URL`, else Playwright's `baseURL`, else the recorded
+origin. Pages on other origins that the flow visited, such as an identity provider, stay absolute.
 
 ### One-time codes
 
@@ -262,45 +304,47 @@ and compiled specs keep only the marker, never the seed or a code.
 
 ```sh
 export TEST_TOTP=JBSWY3DPEHPK3PXP   # a test user's seed, never a real person's
-sitelooper --session ticket do "Enter the authentication code {{totp:TEST_TOTP}} and verify the dashboard opens"
+sitelooper do "Enter the authentication code {{totp:TEST_TOTP}} and verify the dashboard opens"
 ```
 
 ### Repair once, review, apply
 
 ```sh
-sitelooper repair tests/sitelooper/ticket.flow.ts --propose ticket-repair.json \
-  --var runid=repair-{n} --reset-cmd "npm run reset:e2e"
-sitelooper repair apply ticket-repair.json
+sitelooper repair tests/sitelooper/ticket.flow.ts --var runid=repair-{n}
+sitelooper repair apply tests/sitelooper/ticket.repair.json
 ```
 
-A proposal does a live triage run and convergence runs, and then checks a staged candidate under
-plain Playwright next to your original spec. Review it before you apply it. `apply` writes exactly
-the source that was checked, and it refuses if anything has changed since then. Your `.spec.ts` is
-never rewritten. When a diagnostic points at a bad recording, run `rerecord <flow> <step>` to
-re-record just that step in isolation.
+`repair` always proposes. It writes `<name>.repair.json` beside the flow file (or to
+`--propose <file>`) and prints the command to apply it. It does a live triage run and convergence
+runs, then checks a staged candidate under plain Playwright next to your original spec. Review the
+proposal, then apply it. `apply` writes exactly the source that was checked, runs no browser, and
+refuses if anything has changed since then. Your `.spec.ts` is never rewritten. It works on
+readable files too. `--out`, `--dry-run` and `--no-check-spec` are removed (exit 5). When a
+diagnostic points at a bad recording, run `rerecord <flow> <step>` to re-record just that step
+in isolation.
 
 Override flags are kept separate: `--allow-demoted` accepts a diagnosed demoted procedure, and
 `--overwrite-spec` replaces the user scaffold.
 
 ### Readable specs
 
-By default `compile` writes the runtime style: a `.flow.ts` that carries the recording and the
-code that replays it, with fallback locators and drift reporting. It works, but it is large and
-nobody reviews it by reading it. `--style readable` writes plain Playwright code instead, one
+By default `compile` writes the runtime style: a `.flow.ts` with the step code, plus a
+`.flow.data.ts` that carries the recording and a shared engine file that replays it, with fallback
+locators and drift reporting. It works, but the engine is large and nobody reviews it by reading it. `--style readable` writes plain Playwright code instead, one
 function per step and one locator per action, the kind of file you would write by hand:
 
 ```sh
-sitelooper compile .sitelooper/procedures.json --style readable
+sitelooper compile ticket --style readable
 sitelooper build ticket --var runid=test-{n} --reset-cmd "npm run reset:e2e" --style readable
 ```
 
 Use it for code that will be contributed to another project or reviewed by people. The readable
 file gives up two things on purpose: there is no locator fallback at run time, and no drift
 lines. When the app changes, the test fails at the step that broke, like any hand-written test.
-Its URLs are relative, so it runs on whatever origin Playwright's `baseURL` names, not only the one
-it was recorded on.
+Its URLs are relative, so it runs on whatever origin Playwright's `baseURL` names. A runtime-style
+spec does the same.
 
-The recording stays in the bundle (`flow export`, or the project's `snapshotFile`). The readable
+The recording stays in the bundle (`<bundleDir>/<name>.json`, written by `save`). The readable
 file names it on a `// @sitelooper-source` line, and it is still generated: it is rewritten on
 every compile, `rerecord` and `repair`, so edit the bundle (by re-recording) rather than the file.
 Your `.spec.ts` is unchanged and works with either style.
@@ -309,12 +353,12 @@ Your `.spec.ts` is unchanged and works with either style.
   `--style`. `"style": "readable"` in `sitelooper.config.json` sets the style of new files; the
   default is still `runtime`.
 - `compile`, `build`, `rerecord` and `repair` accept the readable `<name>.flow.ts` itself and
-  find the bundle from it (then the project snapshot, then your user store).
+  find the bundle from it (then the project's bundles, then your user store).
 - `rerecord <name.flow.ts> <step>` re-records the step into the bundle and recompiles the file.
 - `repair <name.flow.ts>` on a readable file runs the spec once, re-records the step it fails
-  at, recompiles and checks again (`--converge N` rounds). It needs a model key. Like every
-  repair it only proposes: the file and its bundle are put back, and `repair apply <proposal>`
-  writes the checked candidate and its bundle together.
+  at, recompiles and checks again (`--converge N` rounds). It needs a model key. It proposes like
+  any repair: the file and its bundle are put back, and `repair apply <proposal>` writes the
+  checked candidate and its bundle together.
 - `check` and readiness work the same way on both styles. A readable file whose bundle has
   changed since it was compiled is reported as stale (a warning) until you recompile it.
 - `--json` result documents include `style`.
@@ -323,14 +367,14 @@ To hand the file over for good, as code that is yours (or another project's) to 
 `--standalone`:
 
 ```sh
-sitelooper compile .sitelooper/procedures.json --style readable --standalone
+sitelooper compile ticket --style readable --standalone
 ```
 
 The file then has no regenerate header and no `@sitelooper-source` link, and nothing in it depends
 on sitelooper. It also leaves out what only sitelooper reads: the `@step` markers, the step log
 lines, the metadata exports, the run record, and values no later step uses. The `.spec.ts`
-written beside it is a plain test with no run record; if a `.spec.ts` written for a generated
-file is already there (it uses `createFlowRun`), compile stops, so pass `--overwrite-spec` to
+written beside it is a plain test (it still uses the `flow` fixture, which is plain Playwright) with no run record; if a `.spec.ts` written for a generated
+file is already there (it uses `createFlowRun` or the run record), compile stops, so pass `--overwrite-spec` to
 replace it. Edit both like any other test. sitelooper won't regenerate them: a later `compile`
 refuses to overwrite a `.flow.ts` it did not generate, so move the file or pass `--out <dir>`.
 
@@ -340,7 +384,16 @@ refuses to overwrite a `.flow.ts` it did not generate, so move the file or pass 
 argument arrays). `--report <file.json>` writes the same document to a fixed path. Progress goes
 to stderr. For multiline instructions, use `do --instruction-file <file>` or `do --stdin`.
 
-`do` returns `{report: {status, summary, details?, evidence?}, turns, usage, model}`. On a turn or
+`do` returns `{report: {status, summary, details?, evidence?}, turns, usage, model}`. Declare the
+values you need back with `do --output <key>` (repeatable). The agent must report each under
+exactly that key, and the step fails, naming the key, when one is missing. A flow that declares
+outputs gets typed `Outputs` holding only those keys; anything else the agent reported goes into an
+untyped `observed` map. Values that look like credentials (keys such as `password`, `token` or
+`otp`, or a value equal to an `{{env:}}` or `{{totp:}}` secret) are never output or observed.
+
+A current session is remembered after `record`, so a caller can drop `--session`. Without it,
+`SITELOOPER_SESSION` is used, then the current session, then `default`. When the current session
+is used implicitly, `session: <name>` is printed on stderr. On a turn or
 time cap it also returns `actions`, the tool calls that ran, so a caller can check state before
 resuming. Snapshots, retries and tool chatter stay inside the daemon.
 
@@ -414,12 +467,15 @@ VS Code (`.vscode/mcp.json`) uses `servers` and can prompt for the key without s
 }
 ```
 
-Tools: `open`, `record`, `do`, `assert`, `set_var`, `peek`, `screenshot`, `finish_recording`,
-`brief`, `note`, `list_flows`, `compile`, `build`, `verify`, `check`, `run`, `repair_propose`,
-`repair_apply`, `rerecord`, `job_status`, `sessions`, `stop`, `doctor`. Builds and other long runs return a `job_id` to poll with `job_status`. The
-tools have no style option: they compile in the style the project config or the existing file
-sets, so set `"style": "readable"` in `sitelooper.config.json` to get readable files. See
-[docs/mcp.md](docs/mcp.md) for inputs, safety rules and troubleshooting.
+Tools: `open`, `record`, `do` (with `outputs`), `assert`, `set_var`, `brief`, `note`, `peek`,
+`screenshot`, `finish_recording`, `list_flows`, `compile`, `build`, `verify`, `check`, `run`,
+`repair_propose`, `repair_apply`, `rerecord`, `job_status`, `sessions`, `stop`, `doctor`.
+`save_flow` and `build_start` remain as deprecated aliases of `finish_recording` and `build`.
+`build`, `verify`, `check`, `run`, `repair_propose` and `rerecord` run as jobs: they return a
+`job_id` to poll with `job_status`. `compile` takes a `style` (`runtime` or `readable`); the other
+tools use the style the project config or the existing file sets, so set `"style": "readable"` in
+`sitelooper.config.json` to get readable files from `build`. See [docs/mcp.md](docs/mcp.md) for
+inputs, safety rules and troubleshooting.
 
 ## Reference
 
@@ -441,8 +497,10 @@ Every field resolves in the order **flag > env > config file > preset**: `--prov
 `sitelooper config set <key> <value>`, which writes `~/.sitelooper/config.json`. Prefer env for
 the key.
 
-- **No provider named.** A Z.ai key keeps `zhipu`. Otherwise the default is `openrouter`, including
-  with a generic `SITELOOPER_API_KEY` (set `SITELOOPER_PROVIDER=zhipu` to send that key to Z.ai). `sitelooper doctor` prints the choice and the reason.
+- **No provider named.** A Z.ai key (`GLM_API_KEY` or `ZHIPU_API_KEY`) selects `zhipu`. A generic
+  `SITELOOPER_API_KEY` (or `apiKey` in config) selects `openrouter`; set
+  `SITELOOPER_PROVIDER=zhipu` to send it to Z.ai. With no key the default is `openrouter`.
+  `sitelooper doctor` prints the choice and the reason.
 - **Routing pin.** With its default model, the `openrouter` preset sends
   `{"provider":{"only":["DeepSeek"]}}`, which is the backend the benchmark prices assume.
   `SITELOOPER_EXTRA_BODY` replaces it, and `'{}'` turns it off. `SITELOOPER_FALLBACK_EXTRA_BODY`
@@ -458,8 +516,9 @@ the key.
 | `SITELOOPER_CHANNEL` | `chrome` → `msedge` → bundled | browser channel |
 | `SITELOOPER_EXECUTABLE` | — | explicit browser binary |
 | `SITELOOPER_HEADED=1`, `--headed` | headless | visible window (first call of a session) |
-| `SITELOOPER_HOME` | `~/.sitelooper` | sessions, skills, flows, config |
-| `SITELOOPER_SKILLS=1`, `--learn` | off | learning mode; `SITELOOPER_SKILLS_DIR` relocates the store |
+| `SITELOOPER_HOME` | `~/.sitelooper` | sessions, procedures, flows, config |
+| `SITELOOPER_SESSION` | current session, else `default` | session for commands that give no `--session` |
+| `SITELOOPER_SKILLS=1`, `--learn` | off | learning mode; `SITELOOPER_PROCEDURES_DIR` (or `SITELOOPER_SKILLS_DIR`) relocates the procedure store |
 | `SITELOOPER_FLOWS_DIR` | `~/.sitelooper/flows` | flow files |
 | `SITELOOPER_RECORD=1`, `--record` | off | webm per tab; paths printed by `stop` |
 | `SITELOOPER_SCRIPT=1`, `--script` | off | record every action as a raw Playwright step (exploratory) |
@@ -467,7 +526,11 @@ the key.
 | `--timeout` | 300 | wall-clock seconds per instruction |
 | `--turn-timeout` | 90 | seconds for one LLM call before it is aborted and nudged |
 
-Run `sitelooper --help` for the full command reference.
+Run `sitelooper --help` for the command list and `sitelooper <command> --help` for one command in
+full. `sitelooper procedures list|show|rm|clear` inspects the learned procedure store (`skills` is
+an alias). `sitelooper verify <name.flow.ts>` runs the readiness gate on an existing spec (`check
+--ready` is an alias). `sitelooper debug` holds the exploratory raw-action export and procedure
+drift repair.
 
 ### What it will not do
 

@@ -14,8 +14,11 @@ Put the key in your shell or use your client's prompted input. Avoid writing it 
 ## Tools
 
 Every tool except `job_status` takes an optional `cwd` (an absolute directory, default the server's
-working directory). The browser tools (`open` to `save_flow`, and `stop`) also take `session`
-(default `"default"`). Unknown inputs are refused, not ignored.
+working directory). The session tools (`open`, `do`, `assert`, `set_var`, `peek`, `screenshot`,
+`finish_recording`, `brief`, `note` and `stop`) also take `session`. With none, the CLI's own
+resolution applies: `SITELOOPER_SESSION`, then the current session that `record` set, then
+`default`. `record` takes `session` too, and its default is the flow name. Pass `session`
+explicitly when several recordings run at once. Unknown inputs are refused, not ignored.
 
 | Tool | Inputs | Runs |
 |---|---|---|
@@ -46,6 +49,13 @@ working directory). The browser tools (`open` to `save_flow`, and `stop`) also t
 | `doctor` | none | `doctor` |
 
 `do` and `assert` send the instruction on stdin, so quotes and `$` in the text are not a problem.
+`do` takes `outputs`, a list of keys such as `["ticket_id"]`. The agent must report each under
+exactly that key, the step fails when one is missing, and the compiled test gets those keys as
+typed outputs. Keys match `[a-z][a-z0-9_]*`. Credential-like values are never output.
+
+`compile` is the only tool with a `style` input (`runtime` or `readable`). `build`, `verify`,
+`check`, `repair_propose` and `rerecord` keep the style the project config or the existing file
+sets. `save_flow` and `build_start` are deprecated aliases of `finish_recording` and `build`.
 
 A tool result has `isError: true` when the CLI exits 1, 2, 3, 4 or 5. The text says what the code means:
 `0` success, `1` agent or recording failure, `2` unavailable or invalid input, `3` replay did not
@@ -74,8 +84,8 @@ in the client stops waiting, but the session's daemon finishes the instruction i
 
 - <!-- fragment:credentials -->**Credentials as markers, in single quotes.** Write `{{env:NAME}}` (or `{{totp:NAME}}` for a one-time code) exactly, inside SINGLE quotes in the shell, and export the values before the session starts. Never `$NAME`: the shell would expand it inside double quotes and the secret itself would be recorded.<!-- /fragment:credentials --> Never put a
   secret value in an instruction. The user exports the values in the environment that starts the server.
-- Tool arguments cannot set a reset command. `build_start`, `check`, `repair_propose` and `rerecord` use `resetCommand`
-  from `sitelooper.config.json`. If you start the server with `SITELOOPER_MCP_ALLOW_RESET_CMD=1`,
+- Tool arguments cannot set a reset command. `build`, `verify`, `check`, `repair_propose` and
+  `rerecord` use `isolation` (or the older `resetCommand`) from `sitelooper.config.json`. If you start the server with `SITELOOPER_MCP_ALLOW_RESET_CMD=1`,
   a `reset_cmd` input is accepted. Leave it off unless you trust the model driving the client.
 - `cwd` must be an existing absolute directory.
 - There is no `--force` and no `--allow-shell-path` in any tool.
@@ -87,16 +97,20 @@ The same order as the `write-browser-test` skill in [plugin/skills/](../plugin/s
 
 1. `doctor`. If it reports no key, ask the user to set one in their own shell and restart the client.
 2. Plan the flow with the user: one verifiable outcome per step, credentials as markers.
-3. `open` with `learn: true`, then `set_var` for values that must differ between runs.
-4. `do` for each step, reading the report before the next. `assert` for checks that must be enforced,
-   with the expected value written in the sentence. If a step fails, fix the instruction and run it
-   again in the same session.
-5. `save_flow`, which stops the session and exports the bundle.
-6. `build_start` with `vars` such as `{ "runid": "test-{n}" }`. Poll `job_status` until done. Exit `0`
-   means three clean runs. A refusal names a command that fixes it; use `rerecord` for that, and do not
-   hand-edit the generated `.flow.ts`.
-7. When a compiled spec later fails: `repair_propose`, review the proposal with the user, then
-   `repair_apply`.
+3. `record` with the flow's `name` and `url`. It starts a learning session and makes it current.
+   Then `set_var` for values that must differ between runs.
+4. `do` for each step, reading the report before the next. Pass `outputs` on the step that reports
+   a value the test needs. `assert` for checks that must be enforced, with the expected value
+   written in the sentence. If a step fails, fix the instruction and run it again in the same
+   session.
+5. `finish_recording`, which stops the session, saves the flow and exports its bundle into the
+   project's `bundleDir`.
+6. `build` with `vars` such as `{ "runid": "test-{n}" }`. Poll `job_status` until done. Exit `0`
+   means three clean runs. A refusal names a command that fixes it; use `rerecord` for that, and do
+   not hand-edit the generated files (`.flow.ts`, `.flow.data.ts`, `_sitelooper/runtime-*.ts`).
+   `verify` runs the same gate again on an existing `.flow.ts`.
+7. When a compiled spec later fails: `repair_propose` (it always writes a proposal), review the
+   proposal with the user, then `repair_apply`.
 8. `stop` any session you leave open.
 
 ## Troubleshooting

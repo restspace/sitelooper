@@ -18,6 +18,48 @@ For authenticated tests, use your existing authentication setup project or a fix
 `storageState`. Record login in the test only when login is the behavior being tested. Keep saved
 authentication state out of version control.
 
+## The generated files and your spec
+
+`sitelooper build ticket` writes, into `outputDir` (default `tests/sitelooper`):
+
+- `ticket.spec.ts`: yours, written once and never rewritten. It is five lines:
+
+  ```ts
+  import { test, expect } from './ticket.flow';
+
+  test('ticket', async ({ flow }) => {
+    const outputs = await flow.run();
+    // Your assertions.
+  });
+  ```
+
+- `ticket.flow.ts`: generated step code and the exports. It also exports `test`, a Playwright
+  `test` extended with the `flow` fixture, and re-exports `expect`.
+- `ticket.flow.data.ts`: generated recording data (`FLOW`), plain TypeScript so it imports in
+  CommonJS and ESM projects alike.
+- `_sitelooper/runtime-<hash>.ts`: the shared replay engine, named by the hash of its text. Every
+  flow compiled with the same engine shares one file, and compile removes engine files no flow
+  imports any more. Readable-style flows have no data or engine file.
+
+None of them match `*.spec.ts`, so Playwright does not run them as tests. Commit all of them. Do
+not edit the generated ones; re-record or repair instead.
+
+The `flow` fixture sets the test timeout, applies the recorded browser (viewport and device) as
+fixture defaults that a `test.use` in your spec overrides, and attaches the drift report after
+the test. `flow.run(vars?, options?)` runs the flow and returns its outputs. A flow input such
+as `runid` takes the `RUNID` environment variable when it is set and a fresh value when it is
+not, so `npx playwright test` needs no environment. Pass `flow.run({ runid })` to choose one.
+`flow.drift`, `flow.warnings`, `flow.echoed` and `flow.steps` expose the run.
+
+When the flow declares outputs (`do --output ticket_id`), `outputs` holds only those keys, typed.
+Anything else the agent reported is in `outputs.observed`, untyped. Credential-like values are
+never in either.
+
+A runtime-style flow does not pin the recorded origin. Its URLs resolve against
+`SITELOOPER_TARGET_URL`, else Playwright's `baseURL`, else the recorded origin, so the same file
+runs against CI, staging or a local server. Pages on other origins that the flow visited stay
+absolute.
+
 ## Fresh data and cleanup
 
 Prefer a unique account or namespace per test and cleanup in fixture teardown. The following
@@ -45,17 +87,40 @@ export const test = base.extend<{ runid: string }>({
 export { expect };
 ```
 
-Change the user-owned generated `.spec.ts` to import this `test`, request `{ page, runid }`, and
-pass `{ runid }` to `runFlow`. Preserve the scaffold's `try/finally` drift attachment. Configure
-`fixtureIsolation: true` only once the fixtures prepare fresh state for every verification run.
-The compiled module exports `Vars`, `OutputKey`, `Outputs`, `createFlowRun`, `steps` and `runFlow`.
-Output values are optional because an observation may not be available; assert the values your
-test depends on explicitly.
+Build your spec on the flow's `test` so you keep the `flow` fixture and add your own:
 
-The generated file needs `@playwright/test` and nothing else: the execution rules it shares with
-the daemon are embedded in it as typed source. That source is embedded at compile time, so a
-generated file does not pick up later fixes until it is recompiled with `sitelooper compile`
-(which leaves your `.spec.ts` alone unless you pass `--overwrite-spec`). See
+```ts
+// tests/sitelooper/ticket.spec.ts
+import { test as flowTest, expect } from './ticket.flow';
+import { randomUUID } from 'node:crypto';
+
+const test = flowTest.extend<{ runid: string }>({
+  runid: async ({ request }, use) => {
+    const runid = process.env.RUNID || randomUUID().slice(0, 8);
+    await request.post('/test-fixtures', { data: { namespace: runid } });
+    await use(runid);
+    await request.delete(`/test-fixtures/${encodeURIComponent(runid)}`);
+  },
+});
+
+test('ticket', async ({ flow, runid }) => {
+  const outputs = await flow.run({ runid });
+  expect(outputs.ticket_id).toBeTruthy();
+});
+```
+
+Set `isolation: "fixtures"` in `sitelooper.config.json` (or pass `--fixture-isolation`) only once
+the fixtures prepare fresh state for every verification run. Use `isolation: { "reset":
+"<command>" }` (or `--reset-cmd`) when a command resets the app instead. The older
+`fixtureIsolation` and `resetCommand` keys still work. Output values are optional because an
+observation may not be available; assert the values your test depends on explicitly. A spec
+scaffolded by 0.8 (it calls `createFlowRun` and `runFlow` itself) keeps working; the compiled
+module still exports `Vars`, `OutputKey`, `Outputs`, `createFlowRun`, `steps` and `runFlow`.
+
+The generated files need `@playwright/test` and nothing else: the execution rules they share with
+the daemon are embedded in the engine file as typed source. That source is embedded at compile
+time, so a generated file does not pick up later fixes until it is recompiled with
+`sitelooper compile` (which leaves your `.spec.ts` alone unless you pass `--overwrite-spec`). See
 [shared-execution.md](shared-execution.md) for what is shared, what remains specific to each
 runner, and which recorded capabilities a standalone file cannot carry.
 
@@ -74,11 +139,11 @@ that they do: fault runs sitelooper generates, and a negative spec you write.
 
 ### Generated fault runs
 
-`--faults` (on `build`, and on `check --ready`) adds a pass after the clean runs. The compiled
+`--faults` (on `build`, and on `verify`, also spelled `check --ready`) adds a pass after the clean runs. The compiled
 spec is run again with one action withheld per run, and each of those runs must fail:
 
 ```sh
-sitelooper check tests/sitelooper/ticket.flow.ts --ready --reset-cmd "npm run reset:e2e" \
+sitelooper verify tests/sitelooper/ticket.flow.ts --reset-cmd "npm run reset:e2e" \
   --var runid=verify-{n} --faults
 ```
 
@@ -129,14 +194,13 @@ for a flow that reads back `save.ticket_status`:
 
 ```ts
 // tests/ticket-fault.spec.ts — adapt route and output key to your actual app/flow
-import { test, expect } from './fixtures';
-import { runFlow } from './sitelooper/ticket.flow';
+import { test, expect } from './sitelooper/ticket.flow';
 
-test('rejecting save is detected', async ({ page, runid }) => {
+test('rejecting save is detected', async ({ page, flow }) => {
   await page.route('**/api/tickets', route => route.fulfill({ status: 503, body: 'test fault' }));
   // Bound the check and require the actual intended failure, not any thrown error.
   await expect(async () => {
-    const outputs = await runFlow(page, { runid });
+    const outputs = await flow.run({ runid: 'verify-fault' });
     expect(outputs['save.ticket_status'], 'ticket save outcome').toBe('Saved');
   }).rejects.toThrow('ticket save outcome');
 });
@@ -147,7 +211,7 @@ instead. A locator timeout or unrelated fixture error must not satisfy the negat
 Run this explicitly authored test with:
 
 ```sh
-sitelooper check tests/sitelooper/ticket.flow.ts --ready --fixture-isolation \
+sitelooper verify tests/sitelooper/ticket.flow.ts --fixture-isolation \
   --var runid=verify-{n} --negative-spec tests/ticket-fault.spec.ts
 ```
 
@@ -157,7 +221,7 @@ separately as `verified`, `not-configured`, or `failed`.
 ## Recorded assertions and hand-written ones
 
 There are two places to put a business check. `sitelooper assert "<sentence>"` records it into
-the flow while you author. An `expect` in your `.spec.ts` is written by hand, after `runFlow`.
+the flow while you author. An `expect` in your `.spec.ts` is written by hand, after `flow.run`.
 
 Record an assert when the condition is something a page can show and a sentence can state:
 visible, hidden, text equals or contains, a count, a field's value, or the url. It then runs at
@@ -169,7 +233,7 @@ shows".
 
 Write an `expect` in the spec when the check needs code: arithmetic or comparison on outputs, a
 call to the app's API or database, a condition on several outputs at once, or a check that runs
-after `runFlow` returns. The spec is yours and is never regenerated. Recorded asserts and
+after `flow.run` returns. The spec is yours and is never regenerated. Recorded asserts and
 hand-written ones can sit side by side; use asserts for what belongs inside the flow, between its
 steps, and `expect` for what needs the whole result.
 
@@ -194,10 +258,14 @@ does not make it `verified`: only a passing negative spec does.
 
 ## Reviewing repair proposals
 
-A proposal includes the original source hash, candidate source and hash, user spec hash, changes,
-compiled-spec result, and number of live executions. Its candidate files remain beside the spec
-so imports resolve normally. Inspect the diff with your editor or `git diff --no-index`, then apply
-the proposal. Apply does not start a browser. The temporary candidate scaffold is removed after verification so it cannot join the regular test
+`sitelooper repair <name.flow.ts>` always writes a proposal, `<name>.repair.json` beside the flow
+file (or the path in `--propose`), for runtime and readable files alike. It includes the original
+source hash, candidate source and hash, user spec hash, changes, compiled-spec result, and number
+of live executions. The proposal covers every file of the set (`.flow.ts`, `.flow.data.ts`, the
+engine file), and `repair apply` refuses if any of them changed since. Its candidate files remain
+beside the spec so imports resolve normally. Inspect the diff with your editor or
+`git diff --no-index`, then run `sitelooper repair apply <proposal>`. Apply does not start a
+browser. The temporary candidate scaffold is removed after verification so it cannot join the regular test
 suite. The candidate flow and proposal remain available for review.
 
 For required CI readiness, check the process exit code and `readiness.outcome === 'verified'`.
@@ -206,7 +274,7 @@ Use `--report <file.json>` to write that evidence to a path the workflow already
 upload step does not have to locate it after the fact:
 
 ```sh
-sitelooper check tests/sitelooper/ticket.flow.ts --ready --fixture-isolation \
+sitelooper verify tests/sitelooper/ticket.flow.ts --fixture-isolation \
   --var runid=verify-{n} --report ci-artifacts/ticket.readiness.json
 ```
 
