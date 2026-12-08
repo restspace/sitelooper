@@ -3,5 +3,5 @@
 # API key or browser for that. Bump the version with each npm release
 # (scripts/check-release-versions.mjs checks it).
 FROM node:22-slim
-RUN npm install -g sitelooper@0.8.1
+RUN npm install -g sitelooper@0.9.0
 CMD ["sitelooper", "mcp"]
