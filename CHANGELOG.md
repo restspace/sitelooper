@@ -21,6 +21,43 @@
   (gotos, URL checks, preconditions, `stayOnOrigin`, probes, url-valued params) are read against
   `RUN_ORIGIN`, set from the URL the run starts on (`SITELOOPER_TARGET_URL`, else Playwright
   `baseURL`, else `RECORDED_ORIGIN`). URLs on other origins stay absolute; the FLOW data is unchanged.
+  `RUN_ORIGIN` stays in each flow file; the shared runtime holds nothing per-flow.
+- Export never prunes a declared output, even one no replay can publish.
+- Split layout: `credentialFree`, `need`, `shownOr` and `needShown` take the outputs map
+  (`Record<string, string | undefined>`), so flows with and without declared outputs share one
+  `_sitelooper/runtime-<hash8>.ts`. The `flow` fixture's `run()` returns the public `Outputs`
+  (declared keys plus `observed`) for a flow that declares outputs.
+
+### dx-a1
+- New `.spec.ts` scaffold, both styles and `--standalone`: five lines,
+  `import { test, expect } from './<name>.flow'` and `test('<name>', async ({ flow }) => { const outputs = await flow.run(); })`.
+  The flow module now ends with a Playwright `test` extended with a `flow` fixture, and re-exports
+  `expect`. The fixture sets the test timeout to `BUDGET_MS`, applies the recorded browser as
+  fixture defaults (a `test.use` in the spec still overrides them; the project config's `use` does
+  not), attaches `sitelooper-drift` after the test, and exposes `flow.run(vars?, options?)`,
+  `flow.drift`, `flow.warnings`, `flow.echoed` and `flow.steps`. A `--standalone` file's fixture
+  keeps no run record and attaches nothing. Every earlier export (`createFlowRun`, `runFlow`,
+  `steps`, `BUDGET_MS`, `RECORDED_USE`, `Vars`, `Outputs`, ...) stays, so a 0.8 scaffold keeps
+  compiling and passing. Existing `.spec.ts` files are not rewritten.
+- A flow input whose environment variable is unset or empty no longer fails the run: the fixture
+  uses `process.env.RUNID || freshVar('runid')`, where `freshVar` returns `ci`, the time in base 36
+  and a random suffix (letters and digits only). An input set to only whitespace still fails with
+  "missing required flow input". The new exports are `freshVar`, `varsFromEnv` and `FlowFixture`.
+  `build`, `check` and readiness pass explicit values as before.
+- `repair <name.flow.ts>` always proposes: it stages the candidate beside the file, checks it under
+  plain Playwright and writes `<name>.repair.json` beside the flow file (`--propose <file>` picks
+  the path), then prints `review it, then run: sitelooper repair apply <file>`. The flow file is
+  never written by `repair` itself. An applied or stale proposal at the default path is replaced;
+  an unapplied one is refused (exit 2).
+- `repair --out`, `--dry-run` and `--no-check-spec` are removed: refused with exit 5 and a message
+  naming `repair --propose` and `repair apply`. `fail()` gains exit code 5 (JSON error code
+  `invalid-usage`, outcome `invalid`); `repair` with no file and `repair apply` with no proposal
+  are now exit 5 too.
+- `repair` on a readable flow file now proposes as well: the converge loop runs as before, then
+  the flow file and its bundle are put back, the candidate is staged and checked, and the proposal
+  carries the candidate bundle (`recording`). `repair apply` checks that neither file changed and
+  writes the bundle, then the flow file. A readable file compiled from the user store (no bundle)
+  is refused with the commands that export one.
 
 ### dx-f
 - MCP: new tools `record`, `brief` (file or text), `note`, `compile` (with `style`), `run`, `verify`;

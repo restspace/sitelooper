@@ -290,7 +290,7 @@ d('the emitted runFlow against a fixture app (browser)', () => {
     origin = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
     dir = fs.mkdtempSync(path.resolve('test/.no-silent-run-'));
     // test.step inline, test.info absent: what a caller outside a Playwright test sees.
-    fs.writeFileSync(path.join(dir, 'pw-shim.mjs'), "export { expect } from '@playwright/test';\nexport const test = { step: async (_name, fn) => await fn() };\n");
+    fs.writeFileSync(path.join(dir, 'pw-shim.mjs'), "export { expect } from '@playwright/test';\nexport const test = { step: async (_name, fn) => await fn(), extend: () => ({}) };\n");
     for (const k of ['SITELOOPER_ALLOW_PARTIAL', 'SITELOOPER_NO_PROBES', 'SITELOOPER_SPEC_OUTPUTS']) env[k] = process.env[k];
   }, 60_000);
   afterAll(async () => {

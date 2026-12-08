@@ -23,6 +23,12 @@ export interface RepairProposal {
   liveExecutions: number;
   verification: SpecCheckResult | null;
   /**
+   * A readable flow file's repair changes its recording too (the bundle its
+   * `// @sitelooper-source` line names): the bundle as it was proposed, and
+   * the hash of the one it replaces. `apply` writes it with the flow file.
+   */
+  recording?: { file: string; originalHash: string; source: string };
+  /**
    * The split layout's other files (flow-set.ts): the data file and the shared
    * runtime, each staged beside the candidate and copied to `target` by apply.
    * Absent for a single-file candidate.
@@ -46,6 +52,40 @@ export interface StagedProposal {
   /** The candidate flow text as it will be written at the target (its data import names the target's data file). */
   source: string;
   files?: ProposalFile[];
+}
+
+/** Where `repair <name.flow.ts>` writes its proposal when --propose names none: `<name>.repair.json` beside the file. */
+export function defaultProposalFile(flowFile: string): string {
+  const absolute = path.resolve(flowFile);
+  return path.join(path.dirname(absolute), `${path.basename(absolute).replace(/\.flow\.ts$/, '')}.repair.json`);
+}
+
+/**
+ * Make room for a proposal at the default path. An earlier proposal there that
+ * can no longer apply (it was applied, or its target moved on since) is
+ * removed with its staged candidate, and `cleared` is returned. One that still
+ * applies is the reviewer's: `pending`, and nothing is touched.
+ */
+export function clearStaleProposal(file: string): 'absent' | 'cleared' | 'pending' {
+  if (!fs.existsSync(file)) return 'absent';
+  let p: Partial<RepairProposal>;
+  try {
+    p = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<RepairProposal>;
+  } catch {
+    return 'pending';
+  }
+  if (p.kind !== 'sitelooper-repair' || typeof p.target !== 'string') return 'pending';
+  // The flow file with its data file, as the proposal hashed it (readFlowSource).
+  const current = fs.existsSync(p.target) ? sourceHash(readFlowSource(p.target)) : null;
+  if (current === p.originalHash) return 'pending';
+  const candidate = typeof p.candidateFile === 'string' ? path.resolve(p.candidateFile) : null;
+  // Only ever a staged candidate (and its staged data file) beside the target, never another path
+  // the file names; a shared runtime is left to pruneRuntimes.
+  if (candidate && path.dirname(candidate) === path.dirname(path.resolve(p.target)) && /\.proposal-[0-9a-f]{8}\.flow\.ts$/.test(candidate)) {
+    for (const staged of [candidate, dataFileOf(candidate)]) if (fs.existsSync(staged)) fs.unlinkSync(staged);
+  }
+  fs.unlinkSync(file);
+  return 'cleared';
 }
 
 /** Stage beside the user's spec so relative fixture imports retain their meaning. */
@@ -106,11 +146,17 @@ export function applyProposal(file: string): { target: string; changes: string[]
   // The flow file and its data file together (readFlowSource): either one edited is a changed target.
   if (sourceHash(readFlowSource(p.target)) !== p.originalHash) throw new Error('target changed since proposal; create a new proposal');
   if (sourceHash(fs.readFileSync(p.specFile, 'utf8')) !== p.specHash) throw new Error('user spec changed since verification; create a new proposal');
+  if (p.recording) {
+    if (typeof p.recording.source !== 'string' || typeof p.recording.file !== 'string' || !fs.existsSync(p.recording.file)) throw new Error('unsupported repair proposal');
+    if (sourceHash(fs.readFileSync(p.recording.file, 'utf8')) !== p.recording.originalHash) throw new Error(`recording ${p.recording.file} changed since proposal; create a new proposal`);
+  }
   const write = (file: string, text: string) => {
     const temp = `${file}.${randomUUID()}.tmp`;
     fs.writeFileSync(temp, text, { flag: 'wx' });
     try { fs.renameSync(temp, file); } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
   };
+  // The recording first: a flow file naming a newer recording than its bundle holds would read as stale.
+  if (p.recording) write(p.recording.file, p.recording.source);
   // Data and runtime first, so the flow file never names a file that is not there yet.
   for (const f of p.files ?? []) if (path.resolve(f.staged) !== path.resolve(f.target)) write(f.target, fs.readFileSync(f.staged, 'utf8'));
   write(p.target, p.source);

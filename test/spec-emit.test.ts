@@ -1774,7 +1774,7 @@ describe('flow-level wiring', () => {
     it('takes a used slot through need(), naming the ref and the consuming step', () => {
       const source = emit(spec([1]));
       expect(source).toContain("v1: need(outputs, '02-b.title', '01-do')");
-      expect(source).toContain('function need(outputs: Outputs, ref: string, by: string): string {');
+      expect(source).toContain('function need(outputs: Record<string, string | undefined>, ref: string, by: string): string {');
       expect(syntaxErrors(source)).toEqual([]);
     });
 
@@ -1848,7 +1848,7 @@ describe('flow-level wiring', () => {
     it('takes a safe recorded label through needShown, with the recorded value inlined', () => {
       const source = emit(spec('Mark Ready'));
       expect(source).toContain("v1: await needShown(page, outputs, '02-b.button', '01-do', 'Mark Ready', Object.values(vars))");
-      expect(source).toContain('function need(outputs: Outputs, ref: string, by: string): string {');
+      expect(source).toContain('function need(outputs: Record<string, string | undefined>, ref: string, by: string): string {');
       expect(source).toContain('async function recordedValueShown(');
       expect(syntaxErrors(source)).toEqual([]);
     });
@@ -1907,15 +1907,40 @@ describe('flow-level wiring', () => {
 });
 
 describe('emitSpecFile', () => {
-  it('is a thin user-owned scaffold that imports the generated half', () => {
+  it('is the five-line user-owned scaffold over the flow module fixture', () => {
     const source = emitSpecFile(specOf([{ tool: 'back', args: {}, locators: {} }]));
-    expect(source).toContain("import { createFlowRun, runFlow, steps, BUDGET_MS, RECORDED_USE } from './demo.flow';");
-    // The recorded browser is applied in the user's file, where a device preset can replace it.
-    expect(source).toContain('\ntest.use(RECORDED_USE);\n');
-    expect(source).toContain("const outputs = await runFlow(page, { name: process.env['NAME'] ?? '' }, {");
-    expect(source).toContain('sitelooper never rewrites it');
-    expect(source).toContain("run.drift.join");
+    expect(source).toBe([
+      "import { test, expect } from './demo.flow';",
+      '',
+      "test('demo', async ({ flow }) => {",
+      '  const outputs = await flow.run();',
+      '  // Your assertions. This file is yours: sitelooper never rewrites it.',
+      '});',
+      '',
+    ].join('\n'));
     expect(syntaxErrors(source, 'demo.spec.ts')).toEqual([]);
+  });
+
+  it('exports test with a flow fixture and expect, after everything else, keeping every 0.8 export', () => {
+    const spec = specOf([{ tool: 'back', args: {}, locators: {} }]);
+    const source = emitFlowFile(spec, { tier: 'plain' }).source;
+    const fixture = source.slice(source.indexOf('export function freshVar('));
+    expect(source.indexOf('export function freshVar(')).toBeGreaterThan(source.indexOf('export async function runFlow('));
+    expect(fixture).toContain("return { name: process.env.NAME || freshVar('name') };");
+    expect(fixture).toContain('const flowTest = test.extend<{ flow: FlowFixture }>({');
+    // The recorded browser as fixture defaults; a spec's test.use still overrides them.
+    expect(fixture).toContain('  viewport: RECORDED_USE.viewport,');
+    expect(fixture).toContain('    testInfo.setTimeout(BUDGET_MS);');
+    expect(fixture).toContain("runFlow(page, { ...varsFromEnv(), ...vars } as Vars, { startUrl: process.env.SITELOOPER_TARGET_URL, ...options, run })");
+    expect(fixture).toContain("await testInfo.attach('sitelooper-drift'");
+    expect(fixture.trimEnd().endsWith('export { flowTest as test, expect };')).toBe(true);
+    for (const name of ['createFlowRun', 'runFlow', 'steps', 'BUDGET_MS', 'RECORDED_USE', 'DRIFT']) expect(source).toMatch(new RegExp(`export (?:async )?(?:function|const) ${name}\\b`));
+    for (const name of ['Vars', 'Outputs', 'OutputKey']) expect(source).toContain(`export type ${name} =`);
+    expect(syntaxErrors(source, 'demo.flow.ts')).toEqual([]);
+    // The split layout carries the block into <name>.flow.ts, where it ends the file too.
+    const split = emitFlowFile(spec, { tier: 'plain' }).files.flow;
+    expect(split.slice(split.indexOf('export function freshVar('))).toBe(fixture);
+    expect(split).toMatch(/^import \{ [^}]*expect, test, [^}]*\} from '@playwright\/test';$/m);
   });
 
   /**
@@ -1928,7 +1953,7 @@ describe('emitSpecFile', () => {
     const one = specOf([{ tool: 'back', args: {}, locators: {} }]);
     expect(budgetMs(one)).toBe(120_000);
     expect(emitFlowFile(one, { tier: 'plain' }).source).toContain('export const BUDGET_MS = 120000;');
-    expect(emitSpecFile(one)).toContain('test.setTimeout(BUDGET_MS);');
+    expect(emitFlowFile(one, { tier: 'plain' }).source).toContain('    testInfo.setTimeout(BUDGET_MS);');
     const many = specOf(Array.from({ length: 9 }, () => ({ tool: 'back' as const, args: {}, locators: {} })));
     expect(budgetMs(many)).toBe(270_000);
     expect(emitFlowFile(many, { tier: 'plain' }).source).toContain('export const BUDGET_MS = 270000;');

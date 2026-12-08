@@ -214,10 +214,14 @@ ${VERIFICATION_OPTIONS}`,
 
 repair always proposes: it writes the proposal to <name>.repair.json beside the flow file (or to
 --propose <file>) and prints the command to review and apply it. It performs 1 triage run, N
-convergence runs (default 1), then a compiled-spec check. Repair never rewrites your .spec.ts.
+convergence runs (default 1), then checks the staged candidate under plain Playwright. Nothing
+else is written until \`repair apply\`. An applied or stale proposal at the default path is
+replaced; an unapplied one is refused. Repair never rewrites your .spec.ts.
 On a readable spec it re-records the step it fails at, recompiles readable and checks it again
-(--converge N rounds, default 1; needs a model key).
---out, --dry-run and --no-check-spec were removed; use --propose and \`repair apply\`.
+(--converge N rounds, default 1; needs a model key), then puts the file and its bundle back and
+proposes both; \`repair apply\` writes them together. If the spec already passes, nothing is
+proposed (exit 0). A readable file compiled from the user store (no bundle) cannot be proposed.
+--out, --dry-run and --no-check-spec were removed (exit 5); use --propose and \`repair apply\`.
 
 ${VERIFICATION_OPTIONS}`,
   },

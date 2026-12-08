@@ -33,6 +33,7 @@ import type { SpecFlow, SpecSegment, SpecStep } from './ir.js';
 import { candidateSource, knownCandidate, stringSource } from './locators.js';
 import { readableSpecHash } from './lift.js';
 import { CREDENTIAL_KEY_RE, declaredOutputTypeLines, declaredOutputsOf, declaredSourceLiteral } from './outputs.js';
+import { flowFixtureLines, flowSpecScaffold } from './fixture.js';
 
 export interface ReadableEmitOptions {
   compilerVersion: string;
@@ -1544,25 +1545,11 @@ function stepTitle(text: string, vars: readonly string[]): string {
 }
 
 /**
- * The .spec.ts written next to a --standalone flow file: the test and nothing
- * sitelooper reads (no run record, no drift attachment).
+ * The .spec.ts written next to a --standalone flow file: the same five lines as
+ * a generated file's (spec/fixture.ts); the standalone fixture keeps no run record.
  */
 export function emitStandaloneSpecFile(spec: SpecFlow, flowModule: string): string {
-  const vars = spec.vars.map((v) => `${key(v)}: process.env[${quote(envName(v))}] ?? ''`).join(', ');
-  return [
-    "import { test } from '@playwright/test';",
-    `import { runFlow, BUDGET_MS, RECORDED_USE } from ${quote(`./${flowModule}`)};`,
-    '',
-    'test.use(RECORDED_USE);',
-    '',
-    `test(${quote(spec.name)}, async ({ page }) => {`,
-    '  test.setTimeout(BUDGET_MS);',
-    `  const outputs = await runFlow(page, { ${vars} });`,
-    '  // Add your own assertions here. `outputs` holds the values the steps pass on, keyed "<step>.<name>".',
-    '  void outputs;',
-    '});',
-    '',
-  ].join('\n');
+  return flowSpecScaffold(spec.name, flowModule);
 }
 
 // --- the file ------------------------------------------------------------------------
@@ -1698,6 +1685,10 @@ export function emitReadableFlowFile(spec: SpecFlow, o: ReadableEmitOptions): Re
     );
   } else out.push('  return ctx.outputs;', '}', '');
   out.push('export const steps = {', ...steps.map((st) => `  ${quote(st.id)}: ${st.fn},`), '};');
+  // The Playwright fixture (item 5a, spec/fixture.ts), self-contained. Above the first `@step`
+  // marker like the helpers: a frame in it (the run() that called runFlow) must not be anchored
+  // to the last step by check.ts, which walks on to the spec's frame instead.
+  out.push('', ...flowFixtureLines({ vars: spec.vars, useKeys: Object.keys(use), runRecord: !standalone }));
   // Helpers sit above the first `@step` marker: a stack frame inside one then has no marker above it,
   // and check.ts walks on to the caller's frame, the step line that called it.
   for (const name of ['need', 'visit', 'pick', 'escapeRe', 'totp'] as const) {

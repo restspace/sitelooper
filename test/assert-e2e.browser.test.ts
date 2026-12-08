@@ -205,7 +205,7 @@ d('sitelooper assert, end to end', () => {
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     // The emitted module imports '@playwright/test', so it loads from inside the repo (execution-parity's moduleOf).
     emitDir = fs.mkdtempSync(path.resolve('test/.assert-e2e-'));
-    fs.writeFileSync(path.join(emitDir, 'pw-shim.mjs'), "export { expect } from '@playwright/test';\nexport const test = { step: async (_name, fn) => await fn() };\n");
+    fs.writeFileSync(path.join(emitDir, 'pw-shim.mjs'), "export { expect } from '@playwright/test';\nexport const test = { step: async (_name, fn) => await fn(), extend: () => ({}) };\n");
   }, 60_000);
 
   afterAll(async () => {

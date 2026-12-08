@@ -66,6 +66,48 @@ export const steps = {
   '04-assert': step04Assert,
 };
 
+/** A fresh value for an input whose env var is unset: 'ci', the time and a random suffix, letters and digits only. */
+export function freshVar(_name: string): string {
+  return 'ci' + Date.now().toString(36) + Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, '0');
+}
+
+/** The flow's inputs from the environment (RUNID for runid): unset or empty gets freshVar; whitespace still fails. */
+export function varsFromEnv(): Vars {
+  return { runid: process.env.RUNID || freshVar('runid') };
+}
+
+/** What a test gets as `flow` from this file's `test`. */
+export interface FlowFixture {
+  /** Runs every step on the test's page and returns what they published. Inputs default to varsFromEnv(), the start url to SITELOOPER_TARGET_URL. */
+  run(vars?: Partial<Vars>, options?: Omit<RunOptions, 'run'>): Promise<Outputs>;
+  /** The latest run's drift lines (attached to the test as sitelooper-drift), its warnings, and the outputs that only echo what it typed. */
+  readonly drift: string[];
+  readonly warnings: string[];
+  readonly echoed: string[];
+  readonly steps: typeof steps;
+}
+
+/** `test` with a `flow` fixture: the recorded browser as defaults a `test.use` overrides, and BUDGET_MS as the timeout. */
+const flowTest = test.extend<{ flow: FlowFixture }>({
+  viewport: RECORDED_USE.viewport,
+  actionTimeout: RECORDED_USE.actionTimeout,
+  navigationTimeout: RECORDED_USE.navigationTimeout,
+  flow: async ({ page }, use, testInfo) => {
+    testInfo.setTimeout(BUDGET_MS);
+    const run = createFlowRun();
+    await use({
+      run: (vars = {}, options = {}) =>
+        runFlow(page, { ...varsFromEnv(), ...vars } as Vars, { startUrl: process.env.SITELOOPER_TARGET_URL, ...options, run }),
+      get drift() { return run.drift; },
+      get warnings() { return run.warnings; },
+      get echoed() { return run.echoed; },
+      steps,
+    });
+    await testInfo.attach('sitelooper-drift', { body: run.drift.join('\n'), contentType: 'text/plain' });
+  },
+});
+export { flowTest as test, expect };
+
 /** A value an earlier step published; stops the step before it runs when that step did not. */
 function need(outputs: Outputs, key: string, by: string): string {
   const value = outputs[key];

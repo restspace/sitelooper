@@ -106,12 +106,15 @@ describe('the compiled artifact carries the recorded browser', () => {
     expect(spec.browser).toEqual(phone);
   });
 
-  it('exports the profile and its Playwright options, and applies them in the user’s file', () => {
+  it('exports the profile and its Playwright options, and applies them as the flow fixture defaults', () => {
     expect(flowSource).toContain(`export const RECORDED_BROWSER: BrowserProfile = ${JSON.stringify(phone)};`);
     expect(flowSource).toContain('"isMobile":true');
     expect(flowSource).not.toMatch(/export const RECORDED_USE = [^\n]*"device"/);
-    expect(specSource).toContain('(iPhone 13)');
-    expect(specSource).toContain('test.use(RECORDED_USE);');
+    // Every recorded option, as a default of the exported test (a spec's test.use still overrides it).
+    const fixture = flowSource.slice(flowSource.indexOf('const flowTest = test.extend'));
+    for (const k of ['viewport', 'deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent']) expect(fixture).toContain(`  ${k}: RECORDED_USE.${k},`);
+    expect(fixture).not.toContain('device:');
+    expect(specSource).toContain('async ({ flow })');
   });
 
   it('judges the page before navigating, and never resizes it', () => {
