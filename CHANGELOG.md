@@ -26,6 +26,10 @@
 - `repair` and `rerecord` keep declared outputs: lowering a compiled flow for replay (specToFlow)
   dropped `declaredOutputs`, so a repair candidate typed and returned its outputs the undeclared way
   and a spec reading `outputs.<key>` failed its check.
+- A re-recorded step keeps its declared outputs without `--output` again: `rerecord`, build's
+  convergence re-records and omitted-work recovery, and both repair loops unpin the step with its
+  `declaredOutputs`, and the daemon's recovery of a step that declares outputs is held to them like
+  `do --output` (told the keys, asked once, the step fails without them).
 - Split layout: `credentialFree`, `need`, `shownOr` and `needShown` take the outputs map
   (`Record<string, string | undefined>`), so flows with and without declared outputs share one
   `_sitelooper/runtime-<hash8>.ts`. The `flow` fixture's `run()` returns the public `Outputs`

@@ -79,6 +79,9 @@ export function unpinStep(flow: Flow, stepId: string, instruction?: string): Flo
     id: old.id,
     instruction: instruction ?? old.instruction,
     outputs: old.outputs,
+    // The caller's declared names stay with the step: the re-recording run is held to them
+    // (daemon runFlow hands them to the agent) and fails rather than drop one.
+    ...(old.declaredOutputs?.length ? { declaredOutputs: old.declaredOutputs } : {}),
     recorded: {},
     adopted: true,
   };
@@ -98,13 +101,13 @@ export function unpinStep(flow: Flow, stepId: string, instruction?: string): Flo
  * The omitted entry stays until the step is pinned (dropRecoveredOmission):
  * a failed attempt leaves the flow saying the work is still missing.
  */
-export function insertOmittedStep(flow: Flow, stepId: string, after: string | null, instruction: string): Flow {
+export function insertOmittedStep(flow: Flow, stepId: string, after: string | null, instruction: string, declaredOutputs: readonly string[] = []): Flow {
   if (flow.steps.some((s) => s.id === stepId)) return flow;
   const at = after === null ? -1 : flow.steps.findIndex((s) => s.id === after);
   if (after !== null && at < 0) {
     throw new RerecordError(`flow "${flow.name}" has no step "${after}" to put ${stepId} after — steps are: ${flow.steps.map((s) => s.id).join(', ')}`);
   }
-  const step: FlowStep = { id: stepId, instruction, outputs: [], recorded: {}, adopted: true };
+  const step: FlowStep = { id: stepId, instruction, outputs: [...declaredOutputs], ...(declaredOutputs.length ? { declaredOutputs: [...declaredOutputs] } : {}), recorded: {}, adopted: true };
   return { ...flow, steps: [...flow.steps.slice(0, at + 1), step, ...flow.steps.slice(at + 1)] };
 }
 

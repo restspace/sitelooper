@@ -17,7 +17,7 @@ import type { BrowserSession } from '../src/daemon/browser.js';
 import type { RecordedEntry } from '../src/daemon/recorder.js';
 import { SessionState } from '../src/daemon/state.js';
 import { SessionDeclarations, declaredKeyProblem, isUsageError, missingDeclared, parseDeclaredOutputs } from '../src/shared/declared-outputs.js';
-import { buildFlow, pruneUnsourcedOutputs, type Flow } from '../src/skills/flow.js';
+import { buildFlow, omittedWork, pruneUnsourcedOutputs, type Flow } from '../src/skills/flow.js';
 import { withoutDeclaredRenames, type RelabelPlan } from '../src/skills/relabel.js';
 import { SkillStore, type Skill, type SkillStep } from '../src/skills/store.js';
 import { rebaseRecordedOrigin, relativeToOrigin } from '../src/spec/emit-origin.js';
@@ -26,6 +26,8 @@ import { RUNTIME_DIR } from '../src/spec/emit-split.js';
 import { readFlowSource, writeFlowSet } from '../src/spec/flow-set.js';
 import { liftFlowFile } from '../src/spec/lift.js';
 import { reloadStaged, stageRepair } from '../src/spec/repair.js';
+import { resolveRerecordInput, stageRerecordInput } from '../src/spec/rerecord-input.js';
+import { insertOmittedStep, unpinStep } from '../src/spec/rerecord.js';
 import { execFile } from 'node:child_process';
 import { emitReadableFlowFile } from '../src/spec/emit-readable.js';
 import { flowToSpec, type SpecFlow, type SpecStep } from '../src/spec/ir.js';
@@ -442,6 +444,46 @@ describe('declared outputs survive lift, repair staging and re-emission', () => 
     expect(source).toContain("export type OutputKey = 'ticket_ref';");
     expect(source).toContain('export function publicOutputs(run: FlowRun): Outputs');
     expect(source).toContain('    return publicOutputs(run);');
+  });
+});
+
+// --- re-recording a declared step ------------------------------------------------------------
+
+describe('a re-recorded step keeps its declared outputs', () => {
+  // rerecord <flow> <step>, build's convergence re-records, repair's and the readable repair loop
+  // all go through cli.ts rerecordFlow: unpinStep, stageRerecordInput, then `run {name: staged.flowFile}`.
+  it('the flow a re-record runs (compiled input, unpinned, staged) still declares its keys', () => {
+    const file = path.join(dir, 'tickets.flow.ts');
+    writeFlowSet(file, emitFlowFile(specWith([{ declaredOutputs: ['ticket_ref'] }]), { tier: 'plain' }).files);
+    const input = resolveRerecordInput(file);
+    expect(input.kind).not.toBe('flow');
+    const patched = unpinStep(input.flow, '01-create', 'create a ticket again');
+    expect(patched.steps[0].skill).toBeUndefined();
+    expect(patched.steps[0].declaredOutputs).toEqual(['ticket_ref']);
+    const staged = stageRerecordInput(input, patched);
+    try {
+      const sent = JSON.parse(fs.readFileSync(staged.flowFile, 'utf8')) as Flow;
+      expect(sent.steps[0]).toMatchObject({ id: '01-create', instruction: 'create a ticket again', adopted: true, declaredOutputs: ['ticket_ref'] });
+      expect(sent.steps[0].outputs).toContain('ticket_ref');
+    } finally {
+      fs.rmSync(path.dirname(staged.skillsDir), { recursive: true, force: true });
+    }
+  });
+
+  it('omitted work keeps the keys its instruction declared, and the step that redoes it is held to them', () => {
+    const at = `${ORIGIN}/tickets`;
+    const fill = (id: string, value: string, url = at) => ({ k: 'step', tool: 'fill', args: { target: `#${id}`, value }, locators: { target: { chain: [{ kind: 'id', selector: `#${id}` }] } }, diff: { url, alerts: [], added: ['x'] } });
+    const entries = [
+      { k: 'instruction', text: 'Sign in', url: `${ORIGIN}/login` }, fill('user', 'admin', `${ORIGIN}/login`), { k: 'report', status: 'success', summary: 'ok', values: {} },
+      { k: 'instruction', text: 'Create a ticket and report its reference.', url: at, declaredOutputs: ['ticket_ref'] }, fill('title', 'printer jam'), { k: 'report', status: 'blocked', summary: 'blocked', values: {} },
+      { k: 'instruction', text: 'Open the list', url: `${ORIGIN}/list` }, fill('q', 'zz', `${ORIGIN}/list`), { k: 'report', status: 'success', summary: 'ok', values: {} },
+    ] as unknown as RecordedEntry[];
+    const [w] = omittedWork(entries);
+    expect(w.declaredOutputs).toEqual(['ticket_ref']);
+    const flow: Flow = { name: 'f', origin: ORIGIN, startUrl: `${ORIGIN}/`, vars: [], provenance: { session: 's', created: '2026-12-08T00:00:00Z' }, steps: [] };
+    const put = insertOmittedStep(flow, '01b-create', null, w.instruction, w.declaredOutputs);
+    expect(put.steps[0]).toMatchObject({ id: '01b-create', outputs: ['ticket_ref'], declaredOutputs: ['ticket_ref'], adopted: true });
+    expect(insertOmittedStep(flow, '01b-create', null, w.instruction).steps[0].declaredOutputs).toBeUndefined();
   });
 });
 
