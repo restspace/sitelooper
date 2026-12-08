@@ -750,26 +750,65 @@ export function rerecordDiagnostics(input: CoverageInput): Map<string, Diagnosti
   return out;
 }
 
-// --- readable specs ------------------------------------------------------------
+// --- always propose (both styles) ------------------------------------------------
 
 /**
- * What `repair` cannot do for a readable flow file in this release, as the
- * message that refuses it, or null when the request is supported. Repair on a
- * readable file is the converge loop over its recording (a triage run, a
- * re-record of the failing step, a readable recompile and a check); that
- * re-record writes the bundle, so a proposal of the flow file alone
- * (`--propose`), a preview (`--dry-run`) or a write elsewhere (`--out`) would
- * leave the bundle and the file disagreeing. The commands that do the same
- * thing by hand are named instead.
+ * The repair options that no longer exist, as the message that refuses them
+ * (exit 5), or null. `repair` always writes a checked proposal and changes
+ * nothing until `repair apply`, so there is no write to redirect (`--out`),
+ * preview (`--dry-run`) or leave unchecked (`--no-check-spec`).
  */
-export function readableRepairRefusal(file: string, o: { propose?: boolean; dryRun?: boolean; out?: boolean }): string | null {
-  const flags = [o.propose ? '--propose' : null, o.dryRun ? '--dry-run' : null, o.out ? '--out' : null].filter(Boolean);
+export function repairFlagRefusal(o: { out?: boolean; dryRun?: boolean; noCheckSpec?: boolean }): string | null {
+  const flags = [o.out ? '--out' : null, o.dryRun ? '--dry-run' : null, o.noCheckSpec ? '--no-check-spec' : null].filter(Boolean);
   if (!flags.length) return null;
   return (
-    `repair ${flags.join(', ')} is not supported for a readable spec (${file}) in this release: ` +
-    `its recording lives in the bundle, and a re-record changes the bundle. ` +
-    `Re-record the failing step with \`sitelooper rerecord ${file} <step-id>\` (it rewrites the bundle and recompiles the file), ` +
-    `or recompile by hand with \`sitelooper compile <bundle> --style readable\`, and review the diff of the regenerated file; ` +
-    `\`sitelooper repair ${file}\` without ${flags.join('/')} runs that loop for you`
+    `repair ${flags.join(', ')} ${flags.length === 1 ? 'was' : 'were'} removed: repair now always writes a checked proposal ` +
+    `and changes nothing until you apply it. Run \`sitelooper repair <name.flow.ts> [--propose <proposal.json>]\` ` +
+    `(default <name>.repair.json beside the file), review it, then \`sitelooper repair apply <proposal.json>\``
   );
+}
+
+/**
+ * A readable flow file compiled from the user-level store has no bundle file
+ * a proposal can carry: its re-record would change the store itself. The
+ * message names how to give it one.
+ */
+export function readableStoreRefusal(file: string, flow: string): string {
+  return (
+    `cannot propose a repair of ${file}: it was compiled from flow "${flow}" in the user store, not from a bundle, ` +
+    `and a re-record would change the store before anyone reviewed it. Export a bundle and compile from it ` +
+    `(\`sitelooper flow export ${flow} --out <bundle.json>\`, then \`sitelooper compile <bundle.json> --style readable\`), ` +
+    `or re-record by hand with \`sitelooper rerecord ${file} <step-id>\``
+  );
+}
+
+/**
+ * Hold files as they are now while something rewrites them in place (the
+ * readable repair's converge loop rewrites the bundle and the flow file), and
+ * put them back: `release()` returns what each file held at that point (null
+ * for one that did not exist) and restores the originals. A process that
+ * exits before then (a `fail()` deep in a re-record) restores them on exit.
+ */
+export function holdFiles(files: readonly string[]): { release(): Map<string, string | null> } {
+  const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
+  const originals = new Map(files.map((f) => [path.resolve(f), read(f)] as const));
+  const restore = () => {
+    for (const [f, text] of originals) {
+      if (read(f) === text) continue;
+      if (text === null) fs.rmSync(f, { force: true });
+      else fs.writeFileSync(f, text);
+    }
+  };
+  process.on('exit', restore);
+  let released = false;
+  return {
+    release() {
+      if (released) throw new Error('files already released');
+      released = true;
+      process.off('exit', restore);
+      const now = new Map([...originals.keys()].map((f) => [f, read(f)] as const));
+      restore();
+      return now;
+    },
+  };
 }

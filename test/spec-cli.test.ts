@@ -47,15 +47,15 @@ describe('cli: repair reports a step whose RECORDING is the problem', () => {
     expect(gate).toContain('formatDiagnostic(d)');
     expect(gate).toContain("printChanges('--- changes (not written) ---', diff);");
     expect(gate).toContain('process.exit(1);');
-    // Before the write, and before --dry-run's own report.
+    // Before anything is staged or proposed.
     const call = cliSource.indexOf('  gateRerecord();');
     expect(call).toBeGreaterThan(from);
-    expect(call).toBeLessThan(cliSource.indexOf('fs.writeFileSync(outFile, emitted.source);'));
-    expect(call).toBeLessThan(cliSource.indexOf('if (dryRun) {'));
+    expect(call).toBeLessThan(cliSource.indexOf('const candidate = stageProposal(file, emitted.source);'));
+    expect(call).toBeLessThan(cliSource.indexOf('const proposal = saveProposal(proposalFile, {'));
   });
 
   it('does not let the convergence gate exit 3 on a step no further run can clear', () => {
-    expect(cliSource).toContain('const bad = notConverged(check, dryRun ? undefined : staged.store, flagged);');
+    expect(cliSource).toContain('const bad = notConverged(check, staged.store, flagged);');
     expect(cliSource).toContain('const others = bad.filter(');
     expect(cliSource).toContain('if (others.length) {');
   });

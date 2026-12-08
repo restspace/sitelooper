@@ -29,12 +29,12 @@ import { diffSpecChanges, foldPatchedVariants, reloadStaged, rerecordDiagnostics
 import { diagnosticLine, formatDiagnostic, type Diagnostic } from './spec/diagnostics.js';
 import { runSpecCheck, type SpecCheckResult } from './spec/check.js';
 import { runReadinessCheck } from './spec/readiness.js';
-import { applyProposal, saveProposal, sourceHash, stageProposal } from './spec/proposal.js';
+import { applyProposal, clearStaleProposal, defaultProposalFile, saveProposal, sourceHash, stageProposal, type RepairProposal } from './spec/proposal.js';
 import { loadProjectConfig } from './project.js';
-import { exportFlowBundle } from './spec/index.js';
+import { exportFlowBundle, readableTarget } from './spec/index.js';
 import { resolveRerecordInput, stageRerecordInput, persistRerecordInput, recompileAfterRerecord } from './spec/rerecord-input.js';
 import { isReadableFlowFile } from './spec/lift.js';
-import { readableRepairRefusal } from './spec/repair.js';
+import { holdFiles, readableStoreRefusal, repairFlagRefusal } from './spec/repair.js';
 import {
   backupFlowFile,
   formatRerecordDiagnostic,
@@ -124,20 +124,20 @@ Verification options:
   Missing setup or dependencies means unavailable, never a successful check.
 
 Repair:
-  repair <name.flow.ts> --propose <proposal.json> [--converge N] [verification options]
+  repair <name.flow.ts> [--propose <proposal.json>] [--converge N] [verification options]
+      # writes a checked proposal (default <name>.repair.json beside the file); changes nothing else
   repair apply <proposal.json>             # apply the exact checked candidate; no browser run
-  repair <name.flow.ts> [--out <file>] [--converge N] [--dry-run] [--no-check-spec]
   rerecord <flow> <step-id> [--instruction "<text>" | --instruction-file <file> | --stdin]
            [--runs N] [--var k=v] [--reset-cmd "<command>"] [--style readable|runtime]
       # a readable <name>.flow.ts re-records its bundle, then is recompiled readable in place;
       # a bundle or flow given with --style is also compiled (into --out or the project outputDir)
-  Repair performs 1 triage run, N convergence runs (default 1), then a compiled-spec check.
-  --dry-run still executes against the app; it previews file changes. --propose stages a
-  checked candidate for review. Repair never rewrites your .spec.ts. --force is rejected:
+  Repair performs 1 triage run, N convergence runs (default 1), then checks the staged candidate
+  under plain Playwright and saves the proposal; repair apply writes it. --out, --dry-run and
+  --no-check-spec were removed (exit 5). Repair never rewrites your .spec.ts. --force is rejected:
   use --allow-demoted or --overwrite-spec separately when compiling.
   On a readable spec, repair runs the spec once, re-records the step it fails at, recompiles
-  readable and checks it again (--converge N rounds, default 1; needs a model key). --propose,
-  --dry-run and --out are not supported there: use rerecord, then compile --style readable.
+  readable and checks it again (--converge N rounds, default 1; needs a model key), then puts the
+  file and its bundle back and proposes both; repair apply writes them together.
 
 Advanced:
   run <flow> [--var k=v]                    # adaptive replay with agent recovery
@@ -542,8 +542,9 @@ function emitCommandJson(data: object): void {
   emitJson(data, activeCommand, outcome);
 }
 
-function fail(message: string, code: 1 | 2 = 2): never {
-  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: code === 2 ? 'unavailable' : 'failed', message } }, 'command', code === 2 ? 'unavailable' : 'failed');
+function fail(message: string, code: 1 | 2 | 5 = 2): never {
+  // 5: invalid usage (an unknown or refused option), JSON error code invalid-usage.
+  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: code === 5 ? 'invalid-usage' : code === 2 ? 'unavailable' : 'failed', message } }, 'command', code === 5 ? 'invalid' : code === 2 ? 'unavailable' : 'failed');
   console.error(`sitelooper: ${message}`);
   process.exit(code);
 }
@@ -622,7 +623,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'repair' && positional[0] === 'apply') {
-    if (!positional[1]) fail('usage: repair apply <proposal.json>', 2);
+    if (!positional[1]) fail('usage: repair apply <proposal.json>', 5);
     const result = applyProposal(positional[1]);
     if (json) emitJson(result, 'repair', 'applied');
     else console.log(`applied ${result.target}; no browser executions`);
@@ -1774,14 +1775,18 @@ async function repairFlowCommand(
   onProgress?: (m: string) => void,
 ): Promise<void> {
   const file = positional[0];
-  if (!file) fail('usage: repair <name.flow.ts> [--var k=v ...] [--out <file>] [--converge <n>] [--reset-cmd "<cmd>"] [--dry-run] [--model M] [--json]', 2);
+  if (!file) fail('usage: repair <name.flow.ts> [--propose <proposal.json>] [--var k=v ...] [--converge <n>] [--reset-cmd "<cmd>"] [--model M] [--json]', 5);
+  const removed = repairFlagRefusal({ out: flags.has('out'), dryRun: flags.has('dry-run'), noCheckSpec: flags.has('no-check-spec') });
+  if (removed) fail(removed, 5);
   let source: string;
   try {
     source = fs.readFileSync(file, 'utf8');
   } catch (err) {
     return fail(`could not read ${file}: ${(err as Error).message}`, 2);
   }
-  if (isReadableFlowFile(source)) return repairReadableCommand(file, flags, json, onProgress);
+  // Repair always proposes (spec/proposal.ts): to --propose, else <name>.repair.json beside the file.
+  const proposalFile = repairProposalFile(file, flags);
+  if (isReadableFlowFile(source)) return repairReadableCommand(file, source, proposalFile, flags, json, onProgress);
   let before: SpecFlow;
   try {
     before = liftFlowFile(source).spec;
@@ -1797,12 +1802,7 @@ async function repairFlowCommand(
   if (missingVars.length) fail(`flow "${before.name}" needs --var for: ${missingVars.join(', ')}`, 2);
   const converge = flags.has('converge') ? Number(flags.get('converge')) : 1;
   if (!Number.isInteger(converge) || converge < 0) fail('--converge takes a non-negative integer', 2);
-  const dryRun = flags.has('dry-run');
   const resetCmd = flags.get('reset-cmd') ? String(flags.get('reset-cmd')) : loadProjectConfig().resetCommand;
-  const proposalFile = flags.get('propose') ? path.resolve(String(flags.get('propose'))) : undefined;
-  if (proposalFile && (dryRun || flags.has('out') || flags.has('no-check-spec'))) fail('--propose cannot be combined with --dry-run, --out or --no-check-spec', 2);
-  if (proposalFile && fs.existsSync(proposalFile)) fail(`proposal already exists: ${proposalFile}`, 2);
-  const outFile = flags.get('out') ? String(flags.get('out')) : file;
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitelooper-repair-'));
   const staged = stageRepair(before, dir);
@@ -1916,7 +1916,7 @@ async function repairFlowCommand(
     // what a dry run is FOR, and it cannot be described without classifying
     // the tickets. --dry-run governs the irreversible things — reordering a
     // stored chain, storing a variant, writing the user's `.flow.ts`.
-    drain: { dryRun, model: flags.get('model') ? String(flags.get('model')) : undefined },
+    drain: { dryRun: false, model: flags.get('model') ? String(flags.get('model')) : undefined },
   });
   const tickets = run.driftTickets ?? [];
   const summary: DrainSummary = drained ?? { promoted: [], patched: [], reRecord: [], skipped: [] };
@@ -1931,7 +1931,7 @@ async function repairFlowCommand(
   // chain before anything reads the IR back, or the variant compiles as an
   // extra segment beside the drifted one it was meant to replace. The
   // convergence gate below is what it has to earn its place against.
-  const folded = dryRun ? [] : foldPatchedVariants(staged.store, summary.patched);
+  const folded = foldPatchedVariants(staged.store, summary.patched);
   for (const line of folded) say(`  folded           ${line}`);
 
   // The cheap, no-model half of "what the agent is allowed to change": bank
@@ -1939,11 +1939,9 @@ async function repairFlowCommand(
   // about (a dead chain, or one a structural path won), then reorder every
   // chain by that evidence. Run 1 files the first miss; the converge runs
   // below file the second, which is what `retired` needs.
-  if (!dryRun) {
-    foldTicketEvidence(staged.store, tickets);
-    evidenceLines.push(...reorderByEvidence(staged.store, retirementsReported));
-    for (const line of evidenceLines) say(`  evidence         ${line}`);
-  }
+  foldTicketEvidence(staged.store, tickets);
+  evidenceLines.push(...reorderByEvidence(staged.store, retirementsReported));
+  for (const line of evidenceLines) say(`  evidence         ${line}`);
 
   // Diagnostics before counts, before the change list, before anything: a
   // step the engine covered with someone else's skill makes every number
@@ -2037,7 +2035,7 @@ async function repairFlowCommand(
       for (const d of ds) console.error(formatDiagnostic(d));
       printChanges('--- changes (not written) ---', diff);
       console.error(
-        `refusing to write ${outFile}: ${ds.map((d) => d.step).join(', ')} need re-recording, not repair — the run only passed because another skill covered the step`,
+        `refusing to propose a repair of ${file}: ${ds.map((d) => d.step).join(', ')} need re-recording, not repair — the run only passed because another skill covered the step`,
       );
     }
     process.exit(1);
@@ -2058,18 +2056,16 @@ async function repairFlowCommand(
     // the evidence this run is judged on. A candidate whose second miss lands
     // here is retired here, and the ticket that reported it is then exactly
     // what the codemod just recorded — a fact about the spec, not drift.
-    if (!dryRun) {
-      foldTicketEvidence(staged.store, checkTickets);
-      const moved = reorderByEvidence(staged.store, retirementsReported);
-      evidenceLines.push(...moved);
-      for (const line of moved) say(`  evidence         ${line}`);
-    }
+    foldTicketEvidence(staged.store, checkTickets);
+    const moved = reorderByEvidence(staged.store, retirementsReported);
+    evidenceLines.push(...moved);
+    for (const line of moved) say(`  evidence         ${line}`);
     noteRun(`converge ${i}/${converge}`, check, checkTickets.length);
     for (const st of check.steps) {
       say(`  [${st.status === 'success' ? 'OK' : st.status.toUpperCase()}] ${st.id} (tier ${st.tier ?? 'none'})${st.fellBack ? ` — fell back: ${st.fellBack}` : ''}${st.status === 'success' ? '' : ` — ${st.summary ?? ''}`}`);
     }
     refreshFlags();
-    const bad = notConverged(check, dryRun ? undefined : staged.store, flagged);
+    const bad = notConverged(check, staged.store, flagged);
     // A flagged step is not converged, but it is not a CONVERGENCE failure
     // either: no further run can clear it and no locator edit can repair it,
     // so it exits through gateRerecord (1) below rather than the gate's own
@@ -2126,96 +2122,75 @@ async function repairFlowCommand(
   }
   for (const d of recipeDiagnostics) console.error(`  warning: ${d.line}`);
 
-  // The last word before the write, and ahead of --dry-run's own report: a
-  // dry run that says "0 change(s), nothing written" about a flow with a
-  // demoted pin is the same silence sp8od shipped.
+  // The last word before the proposal: a proposal that says "0 change(s)"
+  // about a flow with a demoted pin is the same silence sp8od shipped.
   gateRerecord();
-
-  if (dryRun) {
-    if (json) emitCommandJson({ ...report(), wrote: null, dryRun: true });
-    else console.log(`dry run: ${changed.length} change(s), nothing written (would have written ${outFile})`);
-    return;
-  }
 
   // Re-emit from the repaired IR — the owned file is generated in full, every
   // time, so a promoted candidate shows up in the diff as a reordered chain in
   // both the FLOW constant and the generated step body.
   const emitted = emitFlowFile(finalSpec, { tier: 'plain' });
-  if (proposalFile) {
-    const candidate = stageProposal(file, emitted.source);
-    try {
-      specCheck = runSpecCheck({
-        ...checkOptions(flags), flowFile: candidate.flowFile,
-        vars: mintVars(vars, converge + 1), resetCmd, liveReplayPassed: true, flagged,
-        onProgress: say,
-      });
-    } finally {
-      // Candidate scaffolds must not accidentally join the user's normal test suite.
-      fs.unlinkSync(candidate.specFile);
-    }
-    if (sourceHash(fs.readFileSync(candidate.originalSpec, 'utf8')) !== candidate.originalSpecHash) {
-      fail('the user spec changed during proposal verification; create a new proposal', 2);
-    }
-    const proposal = saveProposal(proposalFile, {
-      target: path.resolve(file), originalHash: sourceHash(source), source: emitted.source,
-      specFile: candidate.originalSpec, candidateFile: candidate.flowFile, candidateSpec: candidate.specFile,
-      changes: changed, liveExecutions: runs.length + (specCheck.ran ? 1 : 0), verification: specCheck,
-    });
-    const clean = specCheck.ran && specCheck.passed && !specCheck.driftCount && !specCheck.satisfied?.length;
-    if (json) emitJson({ ...report(), proposal: proposalFile, candidate: candidate.flowFile, wrote: null, converged: true }, 'repair', clean ? 'proposed' : 'not-verified', clean ? [{ command: 'repair', args: ['apply', proposalFile] }] : []);
-    else {
-      say(`proposal: ${proposalFile} (${proposal.liveExecutions} live executions)`);
-      say(specCheck.verdict);
-      say(clean ? `review the candidate and changes, then: sitelooper repair apply "${proposalFile}"` : 'proposal saved for inspection; apply requires clean compiled-spec verification');
-    }
-    if (!clean) process.exit(specCheck.ran ? 4 : 2);
-    return;
-  }
-  fs.writeFileSync(outFile, emitted.source);
-  if (!json) {
-    // A line already printed from the carried diagnostics above is not said twice.
-    for (const w of emitted.warnings) if (!recipeDiagnostics.some((d) => d.line === w)) console.error(`  warning: ${w}`);
-    console.log(`wrote ${outFile} (${changed.length} change(s); the .spec.ts was not touched)`);
-  }
-
-  // The blind spot this closes: everything above ran the IR through the
-  // DAEMON, so a defect in the emitter — a chain that lowers fine for replay
-  // and transpiles to a Playwright call that never resolves — passes every
-  // gate and still ships a spec that fails on the first run. The only way to
-  // see it is to run the emitted spec the way a user will. It is one more real
-  // run against the app, so it gets its own {n} slot and its own reset.
-  if (!flags.has('no-check-spec')) {
+  for (const w of emitted.warnings) if (!json && !recipeDiagnostics.some((d) => d.line === w)) console.error(`  warning: ${w}`);
+  // Nothing is written to the flow file: the candidate is staged beside it and
+  // run the way a user runs it, under plain Playwright. That check closes the
+  // emitter blind spot (everything above ran the IR through the DAEMON, so a
+  // chain that lowers fine for replay and transpiles to a call that never
+  // resolves passes every gate), and a proposal without a clean one cannot be
+  // applied. It is one more real run, so it gets its own {n} slot and reset.
+  const candidate = stageProposal(file, emitted.source);
+  try {
     specCheck = runSpecCheck({
-      ...checkOptions(flags),
-      flowFile: outFile,
-      vars: mintVars(vars, converge + 1),
-      resetCmd,
-      liveReplayPassed: true,
+      ...checkOptions(flags), flowFile: candidate.flowFile,
+      vars: mintVars(vars, converge + 1), resetCmd, liveReplayPassed: true,
       // A failure at a step whose recording is the problem is NOT an emitter
       // defect, whatever the live replay reported (sp8od's --check-spec said
-      // exactly that, and was wrong). Unreachable while gateRerecord refuses
-      // the write, and passed anyway so the claim can never be made by accident.
+      // exactly that, and was wrong). Unreachable while gateRerecord refuses,
+      // and passed anyway so the claim can never be made by accident.
       flagged,
-      onProgress: (m) => (json ? console.error(m) : console.log(m)),
+      onProgress: say,
     });
+  } finally {
+    // Candidate scaffolds must not accidentally join the user's normal test suite.
+    fs.unlinkSync(candidate.specFile);
   }
+  if (sourceHash(fs.readFileSync(candidate.originalSpec, 'utf8')) !== candidate.originalSpecHash) {
+    fail('the user spec changed during proposal verification; create a new proposal', 2);
+  }
+  const proposal = saveProposal(proposalFile, {
+    target: path.resolve(file), originalHash: sourceHash(source), source: emitted.source,
+    specFile: candidate.originalSpec, candidateFile: candidate.flowFile, candidateSpec: candidate.specFile,
+    changes: changed, liveExecutions: runs.length + (specCheck.ran ? 1 : 0), verification: specCheck,
+  });
+  reportProposal(proposalFile, proposal, specCheck, json, say, { ...report(), candidate: candidate.flowFile, wrote: null, converged: true });
+}
 
-  if (json) emitCommandJson({ ...report(), wrote: outFile, converged: true });
-  else if (specCheck) {
-    console.log(specCheck.verdict);
-    for (const d of specCheck.drift) console.log(`  ${d}`);
-    if (specCheck.workspace) console.log(`  workspace: ${specCheck.workspace}`);
+/** `repair`'s proposal path: --propose, else `<name>.repair.json` beside the file (an applied or stale one there is replaced). */
+function repairProposalFile(file: string, flags: Map<string, string | boolean>): string {
+  const given = flags.get('propose');
+  if (given === true || given === '') fail('--propose takes a file: repair <name.flow.ts> --propose <proposal.json>', 5);
+  if (given) {
+    const named = path.resolve(String(given));
+    if (fs.existsSync(named)) fail(`proposal already exists: ${named}`, 2);
+    return named;
   }
-  // The file STAYS written — the diff is the reviewer's, and a repair that
-  // adapted a locator correctly is not undone by the emitter mis-spelling it.
-  // What changes is the exit code, so a script cannot mistake this for a clean
-  // repair.
-  if (specCheck && !specCheck.ran) process.exit(2);
-  if (specCheck?.ran && !specCheck.passed) {
-    console.error(`the emitted spec fails under plain Playwright: ${specCheck.verdict}`);
-    console.error(`${outFile} was still written — review the diff, then fix the emitter (not the app)`);
-    process.exit(4);
+  const fallback = defaultProposalFile(file);
+  if (clearStaleProposal(fallback) === 'pending') {
+    fail(`an unapplied proposal for ${file} is waiting at ${fallback}: apply it (sitelooper repair apply ${fallback}), delete it, or pass --propose <other file>`, 2);
   }
+  return fallback;
+}
+
+/** Both styles say a proposal the same way, and exit 4 (2 when the check could not run) unless it can be applied. */
+function reportProposal(proposalFile: string, proposal: RepairProposal, check: SpecCheckResult, json: boolean, say: (m: string) => void, payload: Record<string, unknown>): void {
+  const clean = check.ran && check.passed && !check.driftCount && !check.satisfied?.length;
+  const shown = /\s/.test(proposalFile) ? JSON.stringify(proposalFile) : proposalFile;
+  if (json) emitJson({ ...payload, proposal: proposalFile }, 'repair', clean ? 'proposed' : 'not-verified', clean ? [{ command: 'repair', args: ['apply', proposalFile] }] : []);
+  else {
+    say(`proposal: ${proposalFile} (${proposal.changes.length} change(s), ${proposal.liveExecutions} live execution(s); nothing else was written)`);
+    say(check.verdict);
+    say(clean ? `review it, then run: sitelooper repair apply ${shown}` : 'proposal saved for inspection; apply requires a clean compiled-spec check');
+  }
+  if (!clean) process.exit(check.ran ? 4 : 2);
 }
 
 /**
@@ -2224,30 +2199,79 @@ async function repairFlowCommand(
  * the converge loop over its recording: run the spec once (the triage run),
  * re-record the step it fails at through the ordinary rerecord path, recompile
  * readable, check again. --converge N is the round count (default 1).
- * --propose, --dry-run and --out are refused (spec/repair.ts
- * readableRepairRefusal): a re-record changes the bundle, which a staged
- * proposal of the flow file alone cannot carry.
+ *
+ * Like the runtime path it only proposes. The loop rewrites the bundle and
+ * the flow file in place, so both are held (spec/repair.ts holdFiles) and put
+ * back when it ends, the candidate flow file is staged beside the original and
+ * checked under plain Playwright, and the proposal carries the candidate
+ * bundle as its `recording`: `repair apply` writes the two together.
  */
-async function repairReadableCommand(file: string, flags: Map<string, string | boolean>, json: boolean, onProgress?: (m: string) => void): Promise<void> {
-  const refusal = readableRepairRefusal(file, { propose: flags.has('propose'), dryRun: flags.has('dry-run'), out: flags.has('out') });
-  if (refusal) fail(refusal, 2);
+async function repairReadableCommand(file: string, source: string, proposalFile: string, flags: Map<string, string | boolean>, json: boolean, onProgress?: (m: string) => void): Promise<void> {
   const rounds = flags.has('converge') ? Number(flags.get('converge')) : 1;
-  if (!Number.isInteger(rounds) || rounds < 1) fail('--converge takes a positive round count on a readable spec', 2);
+  if (!Number.isInteger(rounds) || rounds < 1) fail('--converge takes a positive round count on a readable spec', 5);
+  const config = loadProjectConfig();
+  let bundleFile: string | null;
+  let flowName: string;
+  try {
+    ({ bundleFile, flow: flowName } = readableTarget(file, { snapshotFile: fs.existsSync(config.snapshotFile) ? config.snapshotFile : undefined }));
+  } catch (err) {
+    return fail((err as Error).message, 2);
+  }
+  if (!bundleFile) fail(readableStoreRefusal(file, flowName), 2);
+  const bundle = bundleFile as string;
   let hasModelKey = false;
   try { hasModelKey = Boolean(resolveProviderConfig({ provider: flags.get('provider') ? String(flags.get('provider')) : undefined, model: flags.get('model') ? String(flags.get('model')) : undefined }).apiKey); } catch { /* unknown provider: no usable model */ }
   const sub = new Map(flags);
   // The repair's own --converge is the round count, read above; the target keeps its style unless --style says otherwise.
   sub.delete('converge');
-  if (!json) console.log(`repairing ${file} (readable style): triage run, then re-record the failing step and recompile`);
-  const { result, last } = await convergeLoop([file], sub, json, onProgress, rounds, hasModelKey);
-  const style = last?.style ?? 'readable';
-  const outcome = result.status === 'converged' ? 'repaired' : result.status === 'unavailable' ? 'unavailable' : 'not-converged';
-  if (json) emitJson({ schemaVersion: 1, stage: 'repair', file, style, wrote: result.status === 'converged' ? result.flowFile : null, converge: result }, 'repair', outcome);
-  else {
-    for (const r of result.rounds) console.log(roundLine(r));
-    console.log(result.status === 'converged' ? `repaired: ${result.flowFile} passes (${style} style; the .spec.ts was not touched)` : `not repaired (${result.status}): ${result.why}`);
+  sub.delete('propose');
+  const say = (m: string) => (json ? console.error(m) : console.log(m));
+  say(`repairing ${file} (readable style): triage run, then re-record the failing step and recompile, as a proposal`);
+  const originalBundle = fs.readFileSync(bundle, 'utf8');
+  const held = holdFiles([file, bundle]);
+  let looped: Awaited<ReturnType<typeof convergeLoop>>;
+  let after: Map<string, string | null>;
+  try {
+    looped = await convergeLoop([file], sub, json, onProgress, rounds, hasModelKey);
+  } finally {
+    after = held.release();
   }
-  if (result.status !== 'converged') process.exit(result.status === 'unavailable' || result.status === 'stuck' ? 2 : 4);
+  const { result, last } = looped;
+  const style = last?.style ?? 'readable';
+  const candidateSource = after.get(path.resolve(file)) ?? null;
+  const candidateBundle = after.get(path.resolve(bundle)) ?? null;
+  for (const r of result.rounds) say(roundLine(r));
+  const base = { schemaVersion: 1, stage: 'repair', file, style, converge: result, wrote: null };
+  if (result.status !== 'converged') {
+    if (json) emitJson(base, 'repair', result.status === 'unavailable' ? 'unavailable' : 'not-converged');
+    else console.log(`not repaired (${result.status}): ${result.why}; ${file} and its bundle are unchanged`);
+    process.exit(result.status === 'unavailable' || result.status === 'stuck' ? 2 : 4);
+  }
+  if (candidateSource === null || candidateBundle === null) fail(`the repair removed ${candidateSource === null ? file : bundle}; nothing proposed`, 1);
+  if (candidateSource === source && candidateBundle === originalBundle) {
+    if (json) emitJson(base, 'repair', 'unchanged');
+    else console.log(`${file} passes as it is: nothing to propose`);
+    return;
+  }
+  const candidate = stageProposal(file, candidateSource as string);
+  let check: SpecCheckResult;
+  try {
+    check = runSpecCheck({ ...checkOptions(flags), flowFile: candidate.flowFile, liveReplayPassed: false, onProgress: say });
+  } finally {
+    // Candidate scaffolds must not accidentally join the user's normal test suite.
+    fs.unlinkSync(candidate.specFile);
+  }
+  if (sourceHash(fs.readFileSync(candidate.originalSpec, 'utf8')) !== candidate.originalSpecHash) {
+    fail('the user spec changed during proposal verification; create a new proposal', 2);
+  }
+  const live = result.rounds.reduce((n, r) => n + (r.check?.ran ? 1 : 0) + (r.rerecord?.runs ?? 0), 0);
+  const proposal = saveProposal(proposalFile, {
+    target: path.resolve(file), originalHash: sourceHash(source), source: candidateSource as string,
+    specFile: candidate.originalSpec, candidateFile: candidate.flowFile, candidateSpec: candidate.specFile,
+    changes: result.rounds.map((r) => roundLine(r)), liveExecutions: live + (check.ran ? 1 : 0), verification: check,
+    recording: { file: path.resolve(bundle), originalHash: sourceHash(originalBundle), source: candidateBundle as string },
+  });
+  reportProposal(proposalFile, proposal, check, json, say, { ...base, candidate: candidate.flowFile, bundle: path.resolve(bundle), specCheck: check });
 }
 
 // --- rerecord one step of a saved flow (the recording is wrong, not the app) ---

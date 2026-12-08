@@ -312,9 +312,9 @@ Your `.spec.ts` is unchanged and works with either style.
   find the bundle from it (then the project snapshot, then your user store).
 - `rerecord <name.flow.ts> <step>` re-records the step into the bundle and recompiles the file.
 - `repair <name.flow.ts>` on a readable file runs the spec once, re-records the step it fails
-  at, recompiles and checks again (`--converge N` rounds). It needs a model key. `--propose`,
-  `--dry-run` and `--out` are not supported for readable files yet; use `rerecord` and then
-  `compile --style readable`, and review the diff.
+  at, recompiles and checks again (`--converge N` rounds). It needs a model key. Like every
+  repair it only proposes: the file and its bundle are put back, and `repair apply <proposal>`
+  writes the checked candidate and its bundle together.
 - `check` and readiness work the same way on both styles. A readable file whose bundle has
   changed since it was compiled is reported as stale (a warning) until you recompile it.
 - `--json` result documents include `style`.

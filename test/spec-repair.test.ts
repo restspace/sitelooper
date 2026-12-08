@@ -528,7 +528,7 @@ describe('cli: repair command wiring', () => {
   const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
 
   it('documents the command in USAGE', () => {
-    expect(cliSource).toContain('repair <name.flow.ts> --propose <proposal.json>');
+    expect(cliSource).toContain('repair <name.flow.ts> [--propose <proposal.json>]');
   });
 
   it('takes --converge as a value flag', () => {
@@ -568,10 +568,12 @@ describe('cli: repair command wiring', () => {
     expect(body.indexOf('carryRecipeSnapshot(')).toBeLessThan(body.indexOf("emitFlowFile(finalSpec, { tier: 'plain' })"));
   });
 
-  it('never writes the .spec.ts — only the owned .flow.ts', () => {
-    const body = cliSource.slice(cliSource.indexOf('async function repairFlowCommand'));
+  it('never writes the .spec.ts or the flow file: it stages a candidate and saves a proposal', () => {
+    const body = cliSource.slice(cliSource.indexOf('async function repairFlowCommand'), cliSource.indexOf('// --- rerecord one step'));
     expect(body).not.toMatch(/emitSpecFile|\.spec\.ts'/);
-    expect(body).toMatch(/fs\.writeFileSync\(outFile, emitted\.source\)/);
+    expect(body).not.toMatch(/fs\.writeFileSync\((?:outFile|file),/);
+    expect(body).toContain('const candidate = stageProposal(file, emitted.source);');
+    expect(body).toContain('const proposalFile = repairProposalFile(file, flags);');
   });
 });
 
@@ -642,8 +644,8 @@ describe('in-session drain wiring', () => {
     expect(stopAt).toBeGreaterThan(patchAt);
   });
 
-  it('passes --dry-run and --model through to the drain', () => {
-    expect(cliSource).toMatch(/drain: \{ dryRun, model: flags\.get\('model'\) \? String\(flags\.get\('model'\)\) : undefined \}/);
+  it('passes --model through to the drain (repair always proposes: never a dry-run drain)', () => {
+    expect(cliSource).toContain("drain: { dryRun: false, model: flags.get('model') ? String(flags.get('model')) : undefined }");
     expect(cliSource).toMatch(/dryRun: opts\.drain\.dryRun, model: opts\.drain\.model/);
   });
 
@@ -1039,7 +1041,7 @@ describe('cli: --reset-cmd and the evidence codemod wiring', () => {
   });
 
   it('gates the converge run on the store, so a retired candidate stops counting', () => {
-    expect(cliSource).toContain('notConverged(check, dryRun ? undefined : staged.store, flagged)');
+    expect(cliSource).toContain('notConverged(check, staged.store, flagged)');
     // The gate itself lives in spec/repair.ts (unit-tested below); the CLI only wires it up.
     const repairSource = fs.readFileSync(path.resolve(__dirname, '../src/spec/repair.ts'), 'utf8');
     expect(repairSource).toContain('if (store && !ticketIsNews(store, t)) continue;');
@@ -1346,13 +1348,14 @@ describe('cli: --check-spec and the check command', () => {
     expect(cliSource).toMatch(/if \(command === 'check'\) \{\s*\n\s*checkSpecCommand\(positional, flags, json, onProgress\);/);
   });
 
-  it('runs the check AFTER the file is written, and does not un-write it on failure', () => {
-    const write = cliSource.indexOf('fs.writeFileSync(outFile, emitted.source);');
-    const check = cliSource.indexOf("if (!flags.has('no-check-spec')) {");
-    expect(write).toBeGreaterThan(0);
-    expect(check).toBeGreaterThan(write);
-    expect(cliSource).toContain('The file STAYS written');
-    expect(cliSource).toMatch(/if \(specCheck\?\.ran && !specCheck\.passed\) \{[\s\S]*?process\.exit\(4\);/);
+  it('checks the staged candidate before the proposal is saved, and exits 4 when it fails', () => {
+    const body = cliSource.slice(cliSource.indexOf('async function repairFlowCommand'));
+    const stage = body.indexOf('const candidate = stageProposal(file, emitted.source);');
+    const check = body.indexOf('specCheck = runSpecCheck({');
+    expect(stage).toBeGreaterThan(0);
+    expect(check).toBeGreaterThan(stage);
+    expect(body.indexOf('const proposal = saveProposal(proposalFile, {')).toBeGreaterThan(check);
+    expect(cliSource).toMatch(/if \(!clean\) process\.exit\(check\.ran \? 4 : 2\);/);
   });
 
   it('gives the check its own {n} slot and the same reset, being one more real run', () => {

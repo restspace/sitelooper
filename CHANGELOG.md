@@ -18,6 +18,20 @@
   and a random suffix (letters and digits only). An input set to only whitespace still fails with
   "missing required flow input". The new exports are `freshVar`, `varsFromEnv` and `FlowFixture`.
   `build`, `check` and readiness pass explicit values as before.
+- `repair <name.flow.ts>` always proposes: it stages the candidate beside the file, checks it under
+  plain Playwright and writes `<name>.repair.json` beside the flow file (`--propose <file>` picks
+  the path), then prints `review it, then run: sitelooper repair apply <file>`. The flow file is
+  never written by `repair` itself. An applied or stale proposal at the default path is replaced;
+  an unapplied one is refused (exit 2).
+- `repair --out`, `--dry-run` and `--no-check-spec` are removed: refused with exit 5 and a message
+  naming `repair --propose` and `repair apply`. `fail()` gains exit code 5 (JSON error code
+  `invalid-usage`, outcome `invalid`); `repair` with no file and `repair apply` with no proposal
+  are now exit 5 too.
+- `repair` on a readable flow file now proposes as well: the converge loop runs as before, then
+  the flow file and its bundle are put back, the candidate is staged and checked, and the proposal
+  carries the candidate bundle (`recording`). `repair apply` checks that neither file changed and
+  writes the bundle, then the flow file. A readable file compiled from the user store (no bundle)
+  is refused with the commands that export one.
 
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the

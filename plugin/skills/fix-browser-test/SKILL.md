@@ -27,7 +27,8 @@ names. For one of those:
 
 - There are no `[sitelooper drift]` lines; the test fails at the step that broke.
 - `sitelooper repair <name.flow.ts>` runs it once, re-records the failing step and recompiles it
-  readable, then checks it. `--propose`, `--dry-run` and `--out` are refused for readable files.
+  readable, then puts the file and its bundle back and writes a checked proposal of both
+  (`--propose <file>`, default `<name>.repair.json`); `repair apply <file>` writes them.
 - To pick the step yourself, re-record it. That writes the bundle and recompiles the file readable;
   show the user the diff of the regenerated file. `compile <bundle> --style readable` regenerates
   it again at any time.
@@ -105,6 +106,6 @@ PR, include the `.flow.ts` diff and use the change list to explain it.
 - A step that logs `already satisfied` or `[sitelooper satisfied] ...` found its goal already on the
   page and did nothing. That keeps retries safe, but it does not prove the action ran, and it
   disqualifies readiness: reset the app or use fresh `--var` values and check again.
-- `repair <flow> --dry-run` previews without writing but still runs against the app. Direct
-  `repair <flow>` (no `--propose`) writes after convergence and checks the spec. Prefer
-  `--propose` when the user will review the result.
+- `repair <flow>` always writes a proposal and changes nothing else; without `--propose` it goes to
+  `<name>.repair.json` beside the flow file. `--out`, `--dry-run` and `--no-check-spec` were
+  removed and exit 5.
