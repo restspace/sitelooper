@@ -2369,7 +2369,7 @@ async function rerecordFlow(
   const { file } = input;
   let flow = input.flow;
   try {
-    if (recover) flow = insertOmittedStep(flow, stepId, recover.after, recover.instruction);
+    if (recover) flow = insertOmittedStep(flow, stepId, recover.after, recover.instruction, flow.omitted?.find((w) => w.step === stepId)?.declaredOutputs);
   } catch (err) {
     if (err instanceof RerecordError) return fail(err.message, 5);
     throw err;

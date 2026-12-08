@@ -106,6 +106,8 @@ export interface OmittedWork {
   after?: string | null;
   step?: string;
   text?: string;
+  /** The keys the instruction declared (`do --output`): a step that redoes it is held to them. */
+  declaredOutputs?: string[];
 }
 
 export interface FlowStep {
@@ -2620,6 +2622,7 @@ export function omittedWork(entries: RecordedEntry[], vars: readonly string[] = 
       ledgerIndex: g.ledgerIndex,
       superseded: supersededLater(g, keptLater(g), vars),
       ...(g.undoneBy ? { undoneBy: g.undoneBy.instruction.text } : {}),
+      ...(!g.instruction.assert && g.instruction.declaredOutputs?.length ? { declaredOutputs: [...g.instruction.declaredOutputs] } : {}),
     });
   }
   return out;

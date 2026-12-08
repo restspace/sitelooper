@@ -2248,6 +2248,9 @@ ${direct.prelude}` : recoveryText) + blankNote + resetNote + namesNote,
               screenshotDir,
               signal: opts.signal,
               onProgress: opts.progress,
+              // A step recorded with `do --output` (or re-recorded from one) holds this recovery to the
+              // same keys: the agent is told them, asked once, and the step fails without them.
+              ...(step.declaredOutputs?.length ? { declaredOutputs: step.declaredOutputs } : {}),
               // A part-way replay opened this step's recording group; the
               // recovery continues it rather than opening a second one.
               ...(direct.prelude ? { recordAs: { text, resume: true as const } } : {}),
