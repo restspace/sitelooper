@@ -16,7 +16,7 @@ Record the Chromium revision the tests actually ran in the report.
       (It takes about 34 minutes; a run killed before 45 minutes is not a hang. Record the exit code and wall time.)
    a. npx vitest run --pool=forks --poolOptions.forks.maxForks=4 2>&1 | tee /tmp/v/suite.log
    b. BP_BROWSER_TESTS=1 npx vitest run --pool=forks --poolOptions.forks.maxForks=2 2>&1 | tee /tmp/v/browser.log
-      Report these by name and result: test/spec-fixture.browser.test.ts, test/flow-split.browser.test.ts, test/origin-rebase.browser.test.ts, test/record-save.browser.test.ts, test/assert-e2e.browser.test.ts, test/fault-readiness.browser.test.ts (if present), test/fixup-e2e.browser.test.ts (if present), test/execution-browser.test.ts, test/cli-acceptance.test.ts, test/declared-outputs.test.ts, test/flow-lookup.test.ts, test/cli-session.test.ts, test/repair-propose-cli.test.ts, test/mcp-server.test.ts, test/flow-split.test.ts, test/shape-gate.test.ts, test/rebuild.test.ts.
+      Report these by name and result: test/spec-fixture.browser.test.ts, test/flow-split.browser.test.ts, test/origin-rebase.browser.test.ts, test/record-save.browser.test.ts, test/assert-e2e.browser.test.ts, test/fault-readiness.browser.test.ts (if present), test/fixup-e2e.browser.test.ts (if present), test/execution-browser.test.ts, test/cli-acceptance.test.ts, test/declared-outputs.test.ts, test/flow-lookup.test.ts, test/cli-session.test.ts, test/repair-propose-cli.test.ts, test/rerecord-declared.browser.test.ts, test/save-procedures.browser.test.ts, test/mcp-server.test.ts, test/flow-split.test.ts, test/shape-gate.test.ts, test/rebuild.test.ts.
       If a test fails in b, re-run that file alone once with maxForks=1 and report both results (this box can be load-sensitive).
    d. Corpus at this branch and at main 6e8b60df, same box, same fetch:
       PWD="$(pwd)" APP_PASSWORD=bench-admin-pass node bench/corpus-check.mjs --out /tmp/v/corpus.json --quiet 2>&1 | tee /tmp/v/corpus.log
@@ -30,6 +30,6 @@ Record the Chromium revision the tests actually ran in the report.
    - an overall PASS or FAIL (PASS only if a-c have 0 failures (a failure that passes on its single-file re-run counts as a flake, listed but not failing) and no runid in e went from compiled to refused).
    Copy /tmp/v/corpus.json to bench/corpus-snapshots/dx-<short sha>.json.
 4. Publish on a new branch, never main:
-   git checkout -b results/verify-dx-api && git add bench/verify-reports bench/corpus-snapshots && git commit -m "verify dx-api" && git push -u origin results/verify-dx-api
+   git checkout -b results/verify-dx-api-2 && git add bench/verify-reports bench/corpus-snapshots && git commit -m "verify dx-api 2" && git push -u origin results/verify-dx-api-2
 5. Your final message: the overall PASS/FAIL and the report's contents.
 RULES: if a check fails, report it; do not retry more than once, and do not try to fix anything.
