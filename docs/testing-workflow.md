@@ -48,7 +48,8 @@ The `flow` fixture sets the test timeout, applies the recorded browser (viewport
 fixture defaults that a `test.use` in your spec overrides, and attaches the drift report after
 the test. `flow.run(vars?, options?)` runs the flow and returns its outputs. A flow input such
 as `runid` takes the `RUNID` environment variable when it is set and a fresh value when it is
-not, so `npx playwright test` needs no environment. Pass `flow.run({ runid })` to choose one.
+not, so `npx playwright test` needs no run id; it still needs the variables the flow's
+`{{env:NAME}}` markers name. Pass `flow.run({ runid })` to choose one.
 `flow.drift`, `flow.warnings`, `flow.echoed` and `flow.steps` expose the run.
 
 When the flow declares outputs (`do --output ticket_id`), `outputs` holds only those keys, typed.

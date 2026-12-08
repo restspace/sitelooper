@@ -92,8 +92,8 @@ sitelooper build ticket --var runid=test-{n}
 npx playwright test
 ```
 
-`npx playwright test` needs no environment: an input such as `runid` takes `RUNID` when set and a
-fresh value when not. `{n}` becomes the run number, so the three readiness runs use distinct values. Readiness means
+`npx playwright test` needs no run id: an input such as `runid` takes `RUNID` when set and a
+fresh value when not. The variables the `{{env:...}}` markers name must still be set. `{n}` becomes the run number, so the three readiness runs use distinct values. Readiness means
 three clean, retry-free runs with every step executed, no skip and no locator fallback deciding
 what a run acts on. Evidence goes to `<name>.readiness.json`. To re-run the gate later on an
 existing spec: `sitelooper verify tests/sitelooper/ticket.flow.ts --var runid=test-{n}`.

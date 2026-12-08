@@ -107,8 +107,10 @@ run: set `isolation` in `sitelooper.config.json` (`init` fills in a reset script
 converges: it re-records the steps a refusal or a failing spec names (2 rounds; the model works
 those steps only). Tune it with `--converge N`, or turn it off with `--no-converge`.
 
-`npx playwright test` needs no environment variables. A flow input such as `runid` takes the
-`RUNID` variable when it is set and a fresh value when it is not. Set `RUNID` to pin one.
+`npx playwright test` needs no run id and no model key. A flow input such as `runid` takes the
+`RUNID` variable when it is set and a fresh value when it is not. Set `RUNID` to pin one. The
+variables your `{{env:NAME}}` markers name (here `TEST_USER` and `TEST_PASSWORD`) must be set: the
+test checks them first and names any that are missing.
 
 `build` writes these files into `tests/sitelooper/`:
 
