@@ -33,6 +33,62 @@
   writes the bundle, then the flow file. A readable file compiled from the user store (no bundle)
   is refused with the commands that export one.
 
+### dx-f
+- MCP: new tools `record`, `brief` (file or text), `note`, `compile` (with `style`), `run`, `verify`;
+  `do` takes `outputs` (repeated `--output`). `build`, `verify`, `check` (both modes), `run`,
+  `repair_propose` and `rerecord` are all jobs.
+- MCP: `finish_recording` replaces `save_flow` and `build` replaces `build_start`; the old names stay as
+  deprecated aliases. Without `bundle`, `finish_recording` leaves the export to the CLI (`bundleDir`);
+  `keep_session: true` is refused until the CLI can save without stopping.
+- MCP: CLI exit code 5 is reported as `isError` with "invalid usage".
+
+### dx-e
+- Config `isolation`: `"fixtures"` or `{ "reset": "<command>" }`; `resetCommand` / `fixtureIsolation` still work, and giving conflicting forms is an invalid-config error (exit 5).
+- Config `vars` values may be `{ "value"?, "required"? }`; `required` merges into `requiredVars`.
+- `init` detects the Playwright config, its `baseURL` and a reset/seed npm script, writes `isolation`, `bundleDir` and `vars`, and prints what it found and what is left. An existing config is exit 5; `--force` overwrites. `--json` lists `detected`.
+- A bare generic key (`SITELOOPER_API_KEY` or config `apiKey`) with no provider named now selects `openrouter` instead of `zhipu`; set `SITELOOPER_PROVIDER=zhipu` to keep the old behaviour. `doctor` says so.
+
+### dx-b
+- Config `bundleDir` (default `.sitelooper/flows`): one bundle per flow at `<bundleDir>/<name>.json`.
+- One flow lookup order for compile, build, rerecord, run, readiness and readable source lines: an
+  existing path, then `<bundleDir>/<name>.json`, then the legacy `snapshotFile` only when it holds that
+  flow, then the user store. The procedures always come from where the flow was found.
+- Fixed: building flow B while `.sitelooper/procedures.json` held flow A used A's bundle as the
+  procedure store and lost every procedure of B (`missing-skill`).
+- `run <flow>` replays a flow found in a bundle with that bundle's procedures, staged in a scratch
+  store; a flow found in the user store replays as before.
+- `stop --save-flow <name>` inside a project also exports `<bundleDir>/<name>.json` and prints its
+  path (`bundle` in `--json`); `--no-export` skips it. Outside a project nothing changes.
+- New `sitelooper record <name> <url> [--session S]`: starts a learning session (default: `<name>`),
+  opens the url and makes it the current session. New `sitelooper save [<name>]`: stops the current
+  session saving its flow (default: the name given to `record`) and clears the current session.
+- Session resolution for every session command: `--session`, then `SITELOOPER_SESSION`, then the
+  current session (`<project>/.sitelooper/current-session`, else `~/.sitelooper/current-session`),
+  then `default`. An implicit current session prints `session: <name>` on stderr. A current session
+  whose daemon has gone is dropped by commands that would start a session.
+- Launch-only flags (`--record`, `--headed`, `--learn`, `--viewport`, `--device`, `--script`) given to
+  a session that is already running print one warning each on stderr, naming the flag and the session
+  and saying to stop it first, and are listed under `warnings` in `--json`. The daemon's ping now
+  reports how it was launched.
+- Exit code 5 (`invalid-usage`) for the new usage errors (record/save arguments, `--no-export`
+  without `--save-flow`, an invalid session name).
+
+### dx-a1b
+- A runtime-style compile now writes three files instead of one ~16k-line `.flow.ts`:
+  `<name>.flow.ts` (the step code and exports), `<name>.flow.data.ts` (`export const FLOW`), and
+  `_sitelooper/runtime-<hash8>.ts` in the output directory (the execution engine, named by the
+  hash of its text and shared by every flow compiled with the same engine). Compile writes the
+  runtime file when it is absent and removes runtime files that no `.flow.ts` in the directory
+  imports any more. The set still needs only `@playwright/test`, type-checks without
+  `@types/node`, and runs in CommonJS and ESM (`"type": "module"`) Playwright projects. Exports
+  are unchanged, so specs scaffolded by 0.8 keep working.
+- Lift, `check`, `check --ready` (evidence now hashes every file of the set), `repair` and its
+  proposals (staged and applied as a set; `repair apply` refuses when any file changed),
+  `rerecord` and `--faults` read the set. A 0.8 single-file `.flow.ts` still lifts, checks and
+  repairs; recompiling, repairing or re-recording it writes the new layout. The `.spec.ts` is
+  never touched. Compile refuses to overwrite a `.flow.data.ts` or runtime file it did not write,
+  and a readable recompile over a runtime set removes the set's data file.
+
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the
   clean runs, the compiled spec is run again with one gesture withheld per run, and each of those
@@ -129,6 +185,22 @@
   gesture caused) and the next action left the page, both runners wait that long before leaving.
   Before, a replay could leave before an autosave timer fired: every step passed and the value was
   never stored. Saves answered more than 10 seconds after the step are not waited for.
+
+### dx-c
+- New exit code `5`: invalid usage (unknown or missing argument or flag, bad flag value, refused
+  option combination, unknown command). `--json` reports `error.code: "invalid-usage"` and
+  `outcome: "invalid"`. These cases used to exit `2`, which now means only unavailable (missing
+  browser, model key, Playwright, network or setup).
+- `sitelooper --help` is a grouped one-line-per-command overview; `sitelooper <command> --help` and
+  `sitelooper help <command>` print that command in full. Help is ASCII only (it printed `?` on
+  Windows consoles).
+- `procedures` is the name for `skills` (still accepted, hidden); `SITELOOPER_PROCEDURES_DIR` is the
+  same store as `SITELOOPER_SKILLS_DIR`. Messages say "procedure" and "bundle".
+- `verify <name.flow.ts>` is `check --ready`. `debug script` and `debug repair-procedures` are the new
+  homes of `script` and `skills repair`; `session stop` is a hidden alias of `stop`.
+- Shared doc text (exit codes, credential markers, run id as its own word, one outcome per step) lives
+  in `docs/fragments/`; `node scripts/sync-docs.mjs` (`--check` in CI) copies it into the README, docs
+  and plugin skills and writes the exit codes help prints.
 
 ### Recording
 - The recording agent can declare a fix-up: a repair to something an earlier step left wrong, such

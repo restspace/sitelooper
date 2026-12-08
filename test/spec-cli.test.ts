@@ -50,7 +50,7 @@ describe('cli: repair reports a step whose RECORDING is the problem', () => {
     // Before anything is staged or proposed.
     const call = cliSource.indexOf('  gateRerecord();');
     expect(call).toBeGreaterThan(from);
-    expect(call).toBeLessThan(cliSource.indexOf('const candidate = stageProposal(file, emitted.source);'));
+    expect(call).toBeLessThan(cliSource.indexOf('const candidate = stageProposal(file, emitted.files);'));
     expect(call).toBeLessThan(cliSource.indexOf('const proposal = saveProposal(proposalFile, {'));
   });
 

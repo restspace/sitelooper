@@ -206,6 +206,9 @@ let compile;
 if (args.compiled) {
   const src = path.resolve(String(args.compiled));
   for (const f of [`${name}.flow.ts`, `${name}.spec.ts`]) fs.copyFileSync(path.join(src, f), path.join(tmpDir, f));
+  // A 0.9 runtime flow is a set: its data file and the shared runtime directory travel with it.
+  if (fs.existsSync(path.join(src, `${name}.flow.data.ts`))) fs.copyFileSync(path.join(src, `${name}.flow.data.ts`), path.join(tmpDir, `${name}.flow.data.ts`));
+  if (fs.existsSync(path.join(src, '_sitelooper'))) fs.cpSync(path.join(src, '_sitelooper'), path.join(tmpDir, '_sitelooper'), { recursive: true });
   console.log(`[spec-replay] using compiled files from ${src} (no compile)`);
   compile = { status: 0, stdout: `copied ${name}.flow.ts and ${name}.spec.ts from ${src}
 `, stderr: '' };

@@ -20,15 +20,23 @@ working directory). The browser tools (`open` to `save_flow`, and `stop`) also t
 | Tool | Inputs | Runs |
 |---|---|---|
 | `open` | `url`, `learn?`, `headed?` | `--session S [--learn] [--headed] open <url>` |
-| `do` | `instruction`, `timeout_s?`, `max_turns?` | `--session S --progress do --stdin` |
+| `record` | `name`, `url`, `session?`, `headed?` | `[--session S] [--headed] record <name> <url>` |
+| `do` | `instruction`, `outputs?`, `timeout_s?`, `max_turns?` | `--session S --progress do --stdin [--output key]...` |
 | `assert` | `condition`, `timeout_s?` | `--session S --progress assert --stdin` |
 | `set_var` | `name`, `value` | `--session S var name=value` |
 | `peek` | `selector?`, `interactive?` | `--session S peek` |
 | `screenshot` | `full_page?` | `--session S screenshot <tmpfile>`; returns the PNG as image content and the path |
-| `save_flow` | `name`, `bundle?` (default `.sitelooper/procedures.json`) | `stop --save-flow <name>`, then `flow export <name> --out <bundle>` |
+| `finish_recording` | `name`, `bundle?`, `keep_session?` | `stop --save-flow <name>` (the CLI exports into `bundleDir`). With `bundle`: `stop --save-flow <name> --no-export`, then `flow export <name> --out <bundle>`. `keep_session: true` is refused (not supported yet) |
+| `save_flow` | as `finish_recording` | Deprecated alias of `finish_recording` |
+| `brief` | `file` or `text`, `append?` | `brief <file> [--append]` (`text` goes through a temporary file) |
+| `note` | `text` | `note <text>` |
 | `list_flows` | none | `flow list` |
-| `build_start` | `flow`, `vars?`, `fixture_isolation?`, `converge?` | `build <flow>` as a job |
-| `check` | `flow_file`, `ready?`, `runs?`, `fixture_isolation?`, `vars?` | `check <file.flow.ts>`. With `ready` it is a job; otherwise it returns directly |
+| `compile` | `flow`, `style?` | `compile <flow> [--style runtime\|readable]` |
+| `build` | `flow`, `vars?`, `fixture_isolation?`, `converge?` | `build <flow>` as a job |
+| `build_start` | as `build` | Deprecated alias of `build` |
+| `verify` | `flow_file`, `runs?`, `fixture_isolation?`, `vars?` | `verify <file.flow.ts>` as a job |
+| `check` | `flow_file`, `ready?`, `runs?`, `fixture_isolation?`, `vars?` | `check <file.flow.ts> [--ready]` as a job (`ready` is the same as `verify`) |
+| `run` | `flow`, `vars?` | `run <flow>` as a job |
 | `repair_propose` | `flow_file`, `proposal_file`, `vars?` | `repair <file.flow.ts> --propose <proposal.json>` as a job |
 | `repair_apply` | `proposal_file` | `repair apply <proposal.json>` |
 | `rerecord` | `flow`, `step_id`, `instruction?`, `runs?`, `vars?` | `rerecord <flow> <step-id>` as a job |
@@ -39,13 +47,13 @@ working directory). The browser tools (`open` to `save_flow`, and `stop`) also t
 
 `do` and `assert` send the instruction on stdin, so quotes and `$` in the text are not a problem.
 
-A tool result has `isError: true` when the CLI exits 1, 2, 3 or 4. The text says what the code means:
+A tool result has `isError: true` when the CLI exits 1, 2, 3, 4 or 5. The text says what the code means:
 `0` success, `1` agent or recording failure, `2` unavailable or invalid input, `3` replay did not
-converge, `4` compiled spec or readiness failure.
+converge, `4` compiled spec or readiness failure, `5` invalid usage.
 
 ## Jobs
 
-`build_start`, `check` with `ready`, `repair_propose` and `rerecord` can take minutes. They return
+`build`, `verify`, `check`, `run`, `repair_propose` and `rerecord` can take minutes. They return
 `{ "job_id": "..." }` at once and keep running in the server. Call `job_status` with the id:
 
 - While running it returns `status: "running"` and the last 40 or so progress lines.
@@ -64,7 +72,7 @@ in the client stops waiting, but the session's daemon finishes the instruction i
 
 ## Safety rules
 
-- Credentials go in instructions only as markers: `{{env:NAME}}` and `{{totp:NAME}}`. Never put a
+- <!-- fragment:credentials -->**Credentials as markers, in single quotes.** Write `{{env:NAME}}` (or `{{totp:NAME}}` for a one-time code) exactly, inside SINGLE quotes in the shell, and export the values before the session starts. Never `$NAME`: the shell would expand it inside double quotes and the secret itself would be recorded.<!-- /fragment:credentials --> Never put a
   secret value in an instruction. The user exports the values in the environment that starts the server.
 - Tool arguments cannot set a reset command. `build_start`, `check`, `repair_propose` and `rerecord` use `resetCommand`
   from `sitelooper.config.json`. If you start the server with `SITELOOPER_MCP_ALLOW_RESET_CMD=1`,

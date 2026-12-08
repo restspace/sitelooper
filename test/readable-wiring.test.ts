@@ -39,6 +39,7 @@ import { runReadinessCheck } from '../src/spec/readiness.js';
 import { recompileAfterRerecord, resolveRerecordInput } from '../src/spec/rerecord-input.js';
 import { holdFiles, readableStoreRefusal, repairFlagRefusal } from '../src/spec/repair.js';
 import type { SpecCheckResult } from '../src/spec/check.js';
+import { readFlowSource } from '../src/spec/flow-set.js';
 
 const dirs: string[] = [];
 const saved: Record<string, string | undefined> = {};
@@ -151,7 +152,8 @@ describe('style selection on compile', () => {
     expect(compileFlow(p.bundle, { outDir: p.out, style: 'runtime' }).style).toBe('runtime');
     expect(flowFileStyle(read(file))).toBe('runtime');
     expect(compileFlow(p.bundle, { outDir: p.out, defaultStyle: 'readable' }).style).toBe('runtime');
-    expect(read(file)).toContain('@sitelooper-flow-begin');
+    // The runtime layout is a set: FLOW lives in the data file (flow-set.ts).
+    expect(readFlowSource(file)).toContain('@sitelooper-flow-begin');
   });
 
   it('the project default applies to a new file only, and runtime stays the default', () => {
@@ -342,10 +344,14 @@ describe('cli wiring (source level: importing src/cli.ts runs main())', () => {
   });
 
   it('documents --style on compile, build and rerecord, and the readable repair', () => {
-    expect(cli).toMatch(/compile <flow-or-bundle> [^\n]*\[--style readable\|runtime\]/);
-    expect(cli).toMatch(/build <flow-or-bundle> [^\n]*\[--style readable\|runtime\]/);
-    expect(cli).toMatch(/\[--runs N\] \[--var k=v\] \[--reset-cmd "<command>"\] \[--style readable\|runtime\]/);
-    expect(cli).toContain('On a readable spec, repair runs the spec once');
+    // Help moved out of cli.ts into src/cli/help.ts (0.9.0).
+    const help = fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
+    const entry = (name: string) => {
+      const start = help.indexOf(`  ${name}: {`);
+      return help.slice(start, help.indexOf('\n  },', start));
+    };
+    for (const name of ['compile', 'build', 'rerecord']) expect(entry(name)).toContain('--style readable|runtime');
+    expect(entry('repair')).toContain('On a readable spec it re-records the step it fails at');
   });
 
   it('every compiling command shares the style options, and build/converge/repair compile through them', () => {

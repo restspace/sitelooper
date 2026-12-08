@@ -1935,6 +1935,10 @@ describe('emitSpecFile', () => {
     for (const name of ['createFlowRun', 'runFlow', 'steps', 'BUDGET_MS', 'RECORDED_USE', 'DRIFT']) expect(source).toMatch(new RegExp(`export (?:async )?(?:function|const) ${name}\\b`));
     for (const name of ['Vars', 'Outputs', 'OutputKey']) expect(source).toContain(`export type ${name} =`);
     expect(syntaxErrors(source, 'demo.flow.ts')).toEqual([]);
+    // The split layout carries the block into <name>.flow.ts, where it ends the file too.
+    const split = emitFlowFile(spec, { tier: 'plain' }).files.flow;
+    expect(split.slice(split.indexOf('export function freshVar('))).toBe(fixture);
+    expect(split).toMatch(/^import \{ [^}]*expect, test, [^}]*\} from '@playwright\/test';$/m);
   });
 
   /**

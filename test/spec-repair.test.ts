@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SkillStore } from '../src/skills/store.js';
 import type { SpecFlow, SpecSegment, SpecStep } from '../src/spec/ir.js';
+import { commandHelpText, overviewText } from '../src/cli/help.js';
 import { carryFingerprints, carryRecipeSnapshot, flowToSpec } from '../src/spec/ir.js';
 import { FINGERPRINT_DIMS } from '../src/execution/fingerprint.js';
 import { emitFlowFile } from '../src/spec/emit.js';
@@ -525,10 +526,10 @@ describe('carryFingerprints', () => {
 // one is its wiring: the same source-level approach test/spec-cli.test.ts takes
 // (importing src/cli.ts would run main()).
 describe('cli: repair command wiring', () => {
-  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
+  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8') + fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
 
   it('documents the command in USAGE', () => {
-    expect(cliSource).toContain('repair <name.flow.ts> [--propose <proposal.json>]');
+    expect(commandHelpText('repair')).toContain('repair <name.flow.ts> [--propose <proposal.json>]');
   });
 
   it('takes --converge as a value flag', () => {
@@ -543,9 +544,9 @@ describe('cli: repair command wiring', () => {
     expect(dispatch).toBeLessThan(spawnPoint);
   });
 
-  it('refuses a hand-edited file with the contracted message and exit 2', () => {
+  it('refuses a hand-edited file with the contracted message and exit 5', () => {
     expect(cliSource).toMatch(
-      /this file was edited by hand or is not a sitelooper flow file; refusing to repair[\s\S]{0,40}, 2\)/,
+      /this file was edited by hand or is not a sitelooper flow file; refusing to repair[\s\S]{0,40}, 5\)/,
     );
   });
 
@@ -572,7 +573,7 @@ describe('cli: repair command wiring', () => {
     const body = cliSource.slice(cliSource.indexOf('async function repairFlowCommand'), cliSource.indexOf('// --- rerecord one step'));
     expect(body).not.toMatch(/emitSpecFile|\.spec\.ts'/);
     expect(body).not.toMatch(/fs\.writeFileSync\((?:outFile|file),/);
-    expect(body).toContain('const candidate = stageProposal(file, emitted.source);');
+    expect(body).toContain('const candidate = stageProposal(file, emitted.files);');
     expect(body).toContain('const proposalFile = repairProposalFile(file, flags);');
   });
 });
@@ -590,7 +591,7 @@ describe('mintVars', () => {
 // for every authenticated url and cannot reach a run-minted one at all. Source
 // level, like the tests above: importing src/cli.ts runs main().
 describe('in-session drain wiring', () => {
-  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
+  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8') + fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
   const serverSource = fs.readFileSync(path.resolve(__dirname, '../src/daemon/server.ts'), 'utf8');
   const protocolSource = fs.readFileSync(path.resolve(__dirname, '../src/shared/protocol.ts'), 'utf8');
   const skillsRepair = fs.readFileSync(path.resolve(__dirname, '../src/skills/repair.js'.replace('.js', '.ts')), 'utf8');
@@ -650,8 +651,8 @@ describe('in-session drain wiring', () => {
   });
 
   it('the standalone --drift path says it is the cold one', () => {
-    expect(cliSource).toContain('skills repair --drift');
-    expect(cliSource).toContain('repair <name.flow.ts> --propose');
+    expect(cliSource).toContain('repair-procedures --drift');
+    expect(cliSource).toContain('repair <name.flow.ts> [--propose');
   });
 });
 
@@ -1007,7 +1008,7 @@ describe('ticketIsNews (the converge gate rule)', () => {
 });
 
 describe('cli: --reset-cmd and the evidence codemod wiring', () => {
-  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
+  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8') + fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
 
   it('takes --reset-cmd as a value flag, so the whole shell command survives parsing', () => {
     expect(cliSource).toMatch(/'converge',\s*\n\s*'reset-cmd',/);
@@ -1335,11 +1336,11 @@ describe('spec check: run vars reach the scaffold under the name it reads', () =
 });
 
 describe('cli: --check-spec and the check command', () => {
-  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
+  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8') + fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
 
   it('documents exit 4 and the check command in USAGE', () => {
-    expect(cliSource).toContain('check <name.flow.ts>');
-    expect(cliSource).toContain('4 compiled spec or readiness failed');
+    expect(commandHelpText('check')).toContain('check <name.flow.ts>');
+    expect(overviewText()).toContain('4  compiled spec or readiness failed');
   });
 
   it('takes --check-spec as a boolean flag and dispatches check without a daemon', () => {
@@ -1350,7 +1351,7 @@ describe('cli: --check-spec and the check command', () => {
 
   it('checks the staged candidate before the proposal is saved, and exits 4 when it fails', () => {
     const body = cliSource.slice(cliSource.indexOf('async function repairFlowCommand'));
-    const stage = body.indexOf('const candidate = stageProposal(file, emitted.source);');
+    const stage = body.indexOf('const candidate = stageProposal(file, emitted.files);');
     const check = body.indexOf('specCheck = runSpecCheck({');
     expect(stage).toBeGreaterThan(0);
     expect(check).toBeGreaterThan(stage);

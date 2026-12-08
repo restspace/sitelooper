@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SpecCheckResult } from './check.js';
+import type { FlowFileSet } from './emit-split.js';
+import { dataFileOf, flowSetFor, pruneRuntimes, readFlowSource, retargetFlowSource, stageFlowSet } from './flow-set.js';
 
 export const sourceHash = (source: string): string => createHash('sha256').update(source).digest('hex');
 
@@ -26,6 +28,30 @@ export interface RepairProposal {
    * the hash of the one it replaces. `apply` writes it with the flow file.
    */
   recording?: { file: string; originalHash: string; source: string };
+  /**
+   * The split layout's other files (flow-set.ts): the data file and the shared
+   * runtime, each staged beside the candidate and copied to `target` by apply.
+   * Absent for a single-file candidate.
+   */
+  files?: ProposalFile[];
+}
+
+export interface ProposalFile {
+  /** Where apply writes it. */
+  target: string;
+  /** The verified copy apply reads it from (the runtime is staged in place: same path). */
+  staged: string;
+  hash: string;
+}
+
+export interface StagedProposal {
+  flowFile: string;
+  specFile: string;
+  originalSpec: string;
+  originalSpecHash: string;
+  /** The candidate flow text as it will be written at the target (its data import names the target's data file). */
+  source: string;
+  files?: ProposalFile[];
 }
 
 /** Where `repair <name.flow.ts>` writes its proposal when --propose names none: `<name>.repair.json` beside the file. */
@@ -49,17 +75,21 @@ export function clearStaleProposal(file: string): 'absent' | 'cleared' | 'pendin
     return 'pending';
   }
   if (p.kind !== 'sitelooper-repair' || typeof p.target !== 'string') return 'pending';
-  const current = fs.existsSync(p.target) ? sourceHash(fs.readFileSync(p.target, 'utf8')) : null;
+  // The flow file with its data file, as the proposal hashed it (readFlowSource).
+  const current = fs.existsSync(p.target) ? sourceHash(readFlowSource(p.target)) : null;
   if (current === p.originalHash) return 'pending';
   const candidate = typeof p.candidateFile === 'string' ? path.resolve(p.candidateFile) : null;
-  // Only ever a staged candidate beside the target, never another path the file names.
-  if (candidate && path.dirname(candidate) === path.dirname(path.resolve(p.target)) && /\.proposal-[0-9a-f]{8}\.flow\.ts$/.test(candidate) && fs.existsSync(candidate)) fs.unlinkSync(candidate);
+  // Only ever a staged candidate (and its staged data file) beside the target, never another path
+  // the file names; a shared runtime is left to pruneRuntimes.
+  if (candidate && path.dirname(candidate) === path.dirname(path.resolve(p.target)) && /\.proposal-[0-9a-f]{8}\.flow\.ts$/.test(candidate)) {
+    for (const staged of [candidate, dataFileOf(candidate)]) if (fs.existsSync(staged)) fs.unlinkSync(staged);
+  }
   fs.unlinkSync(file);
   return 'cleared';
 }
 
 /** Stage beside the user's spec so relative fixture imports retain their meaning. */
-export function stageProposal(target: string, source: string): { flowFile: string; specFile: string; originalSpec: string; originalSpecHash: string } {
+export function stageProposal(target: string, candidate: string | FlowFileSet): StagedProposal {
   const absolute = path.resolve(target);
   const base = path.basename(absolute, '.flow.ts');
   const originalSpec = path.join(path.dirname(absolute), `${base}.spec.ts`);
@@ -76,9 +106,18 @@ export function stageProposal(target: string, source: string): { flowFile: strin
     return `${quote}./${name}.flow${value.slice(moduleName.length)}${quote}`;
   });
   if (!count) throw new Error(`the spec must import ${moduleName} to validate a staged repair`);
-  fs.writeFileSync(flowFile, source, { flag: 'wx' });
+  const source = typeof candidate === 'string' ? candidate : flowSetFor(candidate, absolute).flow;
+  let files: ProposalFile[] | undefined;
+  if (typeof candidate === 'string') fs.writeFileSync(flowFile, candidate, { flag: 'wx' });
+  else {
+    const staged = stageFlowSet(flowFile, candidate);
+    files = [
+      { target: dataFileOf(absolute), staged: staged.dataFile, hash: sourceHash(fs.readFileSync(staged.dataFile, 'utf8')) },
+      { target: staged.runtimeFile, staged: staged.runtimeFile, hash: sourceHash(candidate.runtime.source) },
+    ];
+  }
   fs.writeFileSync(specFile, scaffold, { flag: 'wx' });
-  return { flowFile, specFile, originalSpec, originalSpecHash: sourceHash(original) };
+  return { flowFile, specFile, originalSpec, originalSpecHash: sourceHash(original), source, ...(files ? { files } : {}) };
 }
 
 export function saveProposal(file: string, data: Omit<RepairProposal, 'schemaVersion' | 'kind' | 'createdAt' | 'candidateHash' | 'specHash'>): RepairProposal {
@@ -99,21 +138,28 @@ export function applyProposal(file: string): { target: string; changes: string[]
     throw new Error('proposal has no clean compiled-spec verification; create a new verified proposal');
   }
   if (sourceHash(p.source) !== p.candidateHash) throw new Error('proposal candidate changed after verification');
-  if (sourceHash(fs.readFileSync(p.candidateFile, 'utf8')) !== p.candidateHash) throw new Error('staged candidate changed after verification');
-  if (sourceHash(fs.readFileSync(p.target, 'utf8')) !== p.originalHash) throw new Error('target changed since proposal; create a new proposal');
+  // The staged flow imports its staged data file; at the target it imports the target's.
+  if (sourceHash(retargetFlowSource(fs.readFileSync(p.candidateFile, 'utf8'), p.target)) !== p.candidateHash) throw new Error('staged candidate changed after verification');
+  for (const f of p.files ?? []) {
+    if (!fs.existsSync(f.staged) || sourceHash(fs.readFileSync(f.staged, 'utf8')) !== f.hash) throw new Error(`staged candidate file changed after verification: ${f.staged}`);
+  }
+  // The flow file and its data file together (readFlowSource): either one edited is a changed target.
+  if (sourceHash(readFlowSource(p.target)) !== p.originalHash) throw new Error('target changed since proposal; create a new proposal');
   if (sourceHash(fs.readFileSync(p.specFile, 'utf8')) !== p.specHash) throw new Error('user spec changed since verification; create a new proposal');
   if (p.recording) {
     if (typeof p.recording.source !== 'string' || typeof p.recording.file !== 'string' || !fs.existsSync(p.recording.file)) throw new Error('unsupported repair proposal');
     if (sourceHash(fs.readFileSync(p.recording.file, 'utf8')) !== p.recording.originalHash) throw new Error(`recording ${p.recording.file} changed since proposal; create a new proposal`);
-    // The recording first: a flow file naming a newer recording than its bundle holds would read as stale.
-    replaceFile(p.recording.file, p.recording.source);
   }
-  replaceFile(p.target, p.source);
+  const write = (file: string, text: string) => {
+    const temp = `${file}.${randomUUID()}.tmp`;
+    fs.writeFileSync(temp, text, { flag: 'wx' });
+    try { fs.renameSync(temp, file); } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+  };
+  // The recording first: a flow file naming a newer recording than its bundle holds would read as stale.
+  if (p.recording) write(p.recording.file, p.recording.source);
+  // Data and runtime first, so the flow file never names a file that is not there yet.
+  for (const f of p.files ?? []) if (path.resolve(f.staged) !== path.resolve(f.target)) write(f.target, fs.readFileSync(f.staged, 'utf8'));
+  write(p.target, p.source);
+  if (p.files?.length) pruneRuntimes(path.dirname(p.target));
   return { target: p.target, changes: p.changes, liveExecutions: 0 };
-}
-
-function replaceFile(file: string, source: string): void {
-  const temp = `${file}.${randomUUID()}.tmp`;
-  fs.writeFileSync(temp, source, { flag: 'wx' });
-  try { fs.renameSync(temp, file); } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
 }

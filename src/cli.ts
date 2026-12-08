@@ -30,10 +30,12 @@ import { diagnosticLine, formatDiagnostic, type Diagnostic } from './spec/diagno
 import { runSpecCheck, type SpecCheckResult } from './spec/check.js';
 import { runReadinessCheck } from './spec/readiness.js';
 import { applyProposal, clearStaleProposal, defaultProposalFile, saveProposal, sourceHash, stageProposal, type RepairProposal } from './spec/proposal.js';
-import { loadProjectConfig } from './project.js';
+import { loadProjectConfig, ProjectConfigError } from './project.js';
+import { InitExistsError, initReport, runInit } from './cli/init.js';
 import { exportFlowBundle, readableTarget } from './spec/index.js';
 import { resolveRerecordInput, stageRerecordInput, persistRerecordInput, recompileAfterRerecord } from './spec/rerecord-input.js';
 import { isReadableFlowFile } from './spec/lift.js';
+import { readFlowSource } from './spec/flow-set.js';
 import { holdFiles, readableStoreRefusal, repairFlagRefusal } from './spec/repair.js';
 import {
   backupFlowFile,
@@ -53,120 +55,12 @@ import {
 } from './spec/rerecord.js';
 import os from 'node:os';
 import { shellExpansionRefusal } from './shared/shell-expansion.js';
+import { clearCurrentSession, dropStaleCurrentSession, resolveSession, sessionNote, writeCurrentSession } from './cli/session.js';
+import { UsageError, exportSavedFlow, flowLookup, parseRecordArgs, parseSaveArgs, stageRunBundle } from './cli/record.js';
+import { launchFlagWarnings, noteLaunchWarnings, withLaunchWarnings } from './cli/launch-flags.js';
 
-const USAGE = `sitelooper ? author browser tests with an agent; run compiled tests with Playwright
 
-Recommended test workflow:
-  sitelooper init                           # create project configuration
-  sitelooper --session test --learn open <url>
-  sitelooper --session test var runid=demo
-  sitelooper --session test do "<one outcome and its verification>"
-  sitelooper --session test stop --save-flow <name>
-  sitelooper flow export <name> --out .sitelooper/procedures.json
-  sitelooper build <name-or-bundle> --var runid=test-{n} --fixture-isolation
-
-Authoring:
-  open <url>                               # deterministic navigation, no model
-  do "<instruction>"                      # one logical, verifiable outcome
-  do --instruction-file <file> | --stdin    # multiline input without shell quoting
-  assert "<condition>"                    # check a condition now; never acts. Exit 0 held, 1 not held,
-      2 unavailable. In a --learn session a passing assert becomes a flow step that fails the run when
-      it does not hold (no model, no recovery). State the expected text in the sentence itself.
-      Takes --timeout, --max-turns, --json, --instruction-file/--stdin and the provider/model options.
-  brief <file.md> [--append]                # optional app conventions
-  note "<text>" | reset                   # session context; reset keeps browser state
-  peek [--selector <css>] [--interactive]
-  screenshot [path]
-  var <name>=<value>
-  session list | stop [--all] [--save-flow <name>]
-  --version                                # print the installed version
-
-Compile and verify (no daemon or model):
-  compile <flow-or-bundle> [--out <dir>] [--allow-demoted] [--overwrite-spec] [--style readable|runtime] [--standalone]
-      # --standalone (with --style readable) hands the file over: no regenerate header, no link to
-      # the recording; sitelooper never overwrites it again. For specs contributed to other projects.
-      # --style readable writes plain Playwright code (no run-time locator fallback); runtime, the
-      # default, writes the self-healing file. A recompile keeps an existing file's style unless
-      # --style says otherwise; the project config's "style" applies to new files. compile, build,
-      # rerecord and repair also take a readable <name>.flow.ts, which leads back to its bundle.
-  build <flow-or-bundle> [--out <dir>] [--converge [N] | --no-converge] [--rerecord-runs n] [--style readable|runtime]
-      # compile, then readiness gate (3 clean runs). With a reset command (--reset-cmd or the
-      # project config) build converges first by default: it runs the compiled spec once and
-      # re-records the step a refusal, failure or blocking fallback names, up to 2 rounds (--converge N sets the
-      # count; the model works those steps only). Without a reset command it prints one line
-      # saying convergence was skipped. --no-converge: compile and readiness only. With no
-      # model API key it compiles and checks once, and stops "unavailable" if a re-record is needed.
-  check <name.flow.ts>                      # one plain Playwright execution
-  check <name.flow.ts> --ready [--runs N]    # readiness for an existing artifact
-  flow list | show <name>
-  flow export <flow> --out <bundle.json>    # portable flow plus pinned procedures
-
-Verification options:
-  --var k=v                               # repeatable; {n} supplies fresh per-run values
-  --reset-cmd "<command>"                 # prepare fresh state before each execution
-  --fixture-isolation                     # declare that project fixtures prepare fresh data
-  --config <playwright.config.ts> --project <name>
-  --target-url <url>                       # override the recorded entry URL
-  --negative-spec <file.spec.ts>           # explicit test asserting failure detection
-  --faults [step|all]                      # with --ready or build: after the clean runs, run the spec
-      again with one state-changing action withheld per run, and require each run to FAIL. A run
-      that still passes names an action whose effect nothing checks. "step" (the default) withholds
-      one action per flow step, the last that changed the app; "all" withholds each in turn.
-      Runtime-style files only; needs no model.
-  --isolated                              # compiler smoke test; cannot establish readiness
-  --report <file.json>                     # write the result document to a path you chose,
-      creating its directory; the same bytes --json prints. For --ready and build this is
-      the readiness evidence file, moved rather than copied. Independent of --json.
-  Readiness requires distinct inputs for parameterized flows, all required steps executed,
-  no skipped tests, no already-satisfied shortcuts and no blocking locator drift: a fallback on an
-  action, or on a read a later step or assertion uses, blocks; one on a read that only feeds the
-  final report is listed as a warning. build's convergence applies the same rule. Retries are disabled.
-  Missing setup or dependencies means unavailable, never a successful check.
-
-Repair:
-  repair <name.flow.ts> [--propose <proposal.json>] [--converge N] [verification options]
-      # writes a checked proposal (default <name>.repair.json beside the file); changes nothing else
-  repair apply <proposal.json>             # apply the exact checked candidate; no browser run
-  rerecord <flow> <step-id> [--instruction "<text>" | --instruction-file <file> | --stdin]
-           [--runs N] [--var k=v] [--reset-cmd "<command>"] [--style readable|runtime]
-      # a readable <name>.flow.ts re-records its bundle, then is recompiled readable in place;
-      # a bundle or flow given with --style is also compiled (into --out or the project outputDir)
-  Repair performs 1 triage run, N convergence runs (default 1), then checks the staged candidate
-  under plain Playwright and saves the proposal; repair apply writes it. --out, --dry-run and
-  --no-check-spec were removed (exit 5). Repair never rewrites your .spec.ts. --force is rejected:
-  use --allow-demoted or --overwrite-spec separately when compiling.
-  On a readable spec, repair runs the spec once, re-records the step it fails at, recompiles
-  readable and checks it again (--converge N rounds, default 1; needs a model key), then puts the
-  file and its bundle back and proposes both; repair apply writes them together.
-
-Advanced:
-  run <flow> [--var k=v]                    # adaptive replay with agent recovery
-  script [out.spec.ts] [--title T] [--clear] # exploratory raw action export; use build for tests
-  skills list [--origin <origin>] | show <id> | rm <id> | clear --origin <origin> | --all
-  skills repair --drift <file.json> [--dry-run] [--model M]
-  doctor                                  # inspect browser, Node and provider setup
-  config | config set <key> <value>         # provider/model defaults
-  mcp                                      # MCP server over stdio (Claude Code, Cursor, VS Code, Claude Desktop)
-
-Global options:
-  --session <name> --json --progress --verbose --headed --record --learn --script
-  --provider <name> --model <id> --fallback-model <id> --no-escalate
-  --max-turns N --timeout S --turn-timeout S
-  --viewport WxH --device "<Playwright device, e.g. iPhone 13>"   # browser a session starts in;
-      a saved flow stores it, and run/compiled specs use it (default 1280x900)
-  --json emits versioned results for authoring, compilation, checking and repair.
-  Provider presets: openrouter (default with OPENROUTER_API_KEY), zhipu, novita, openai,
-      anthropic; pick one with SITELOOPER_PROVIDER. doctor says which is in use and why.
-  Credentials: use {{env:NAME}} in instructions ({{totp:NAME}} for a one-time code from a TOTP seed); set NAME before starting the session.
-      Pass the marker exactly, in SINGLE quotes (do 'sign in with {{env:APP_PASSWORD}}'), never $NAME: a shell
-      expands $NAME inside double quotes and the secret itself is recorded. A "$0" arrives as the shell's
-      name ("total /bin/sh.00"), so an argument or --stdin text that holds one is refused (--allow-shell-path overrides).
-  Vision (off by default): SITELOOPER_VISION=on (or config set vision on) shows the model its screenshots,
-      only if its model takes images; SITELOOPER_VISION_AUTO=on also attaches one after each state-changing action.
-  Project defaults: sitelooper.config.json (nearest ancestor); CLI flags override them.
-
-Exit codes: 0 success ? 1 agent/recording failure ? 2 unavailable/invalid input
-            ? 3 replay did not converge ? 4 compiled spec or readiness failed`;
+/** A mistake in the command line itself: exit 5 (invalid usage). */
 
 interface ParsedArgs {
   command: string;
@@ -244,6 +138,7 @@ function parseArgv(argv: string[]): ParsedArgs {
     'json',
     'learn',
     'no-escalate',
+    'no-export',
     'progress',
     'record',
     'script',
@@ -267,7 +162,7 @@ function parseArgv(argv: string[]): ParsedArgs {
         flags.set(name, true);
       } else {
         const known = [...valueFlags, ...booleanFlags].sort();
-        throw new Error(`unknown option "--${name}". Known options: ${known.map((f) => `--${f}`).join(' ')}`);
+        throw new UsageError(`unknown option "--${name}". Known options: ${known.map((f) => `--${f}`).join(' ')}`);
       }
     } else {
       positional.push(arg);
@@ -349,20 +244,17 @@ async function applyBrowserFlags(
   return null;
 }
 
-/** A session keeps the browser it launched with: say so when a flag asked for another. */
-async function warnIfSessionBrowserDiffers(conn: net.Socket, session: string, wanted: import('./execution/browser.js').BrowserProfile): Promise<void> {
+/** The browser a running session launched with (null when it does not say): a session keeps it. */
+async function runningBrowser(conn: net.Socket): Promise<import('./execution/browser.js').BrowserProfile | null> {
   const res = await request(conn, 'config', {}).catch(() => null);
-  const running = (res?.data as { browser?: import('./execution/browser.js').BrowserProfile } | undefined)?.browser;
-  if (!running) return;
-  const size = (p: typeof wanted) => `${p.viewport.width}x${p.viewport.height}${p.device ? ` (${p.device})` : ''}`;
-  if (size(running) !== size(wanted)) {
-    console.error(`sitelooper: session "${session}" is already running at ${size(running)}; --viewport/--device apply when a session starts — stop it first (sitelooper stop --session ${session}) to use ${size(wanted)}`);
-  }
+  return (res?.data as { browser?: import('./execution/browser.js').BrowserProfile } | undefined)?.browser ?? null;
 }
 
 async function connectOrSpawn(
   session: string,
   opts: { headed: boolean; record: boolean; script: boolean; learn: boolean },
+  /** Called with the ping of a daemon that was already running (not one this call spawned). */
+  onRunning?: (ping: PingInfo) => void,
 ): Promise<net.Socket> {
   const sock = socketPath(session);
   let running: { conn: net.Socket; ping: PingInfo } | null = null;
@@ -380,6 +272,7 @@ async function connectOrSpawn(
       running.conn.destroy();
       throw new Error(mismatch);
     }
+    onRunning?.(running.ping);
     return running.conn;
   }
   const serverPath = fileURLToPath(new URL('./daemon/server.js', import.meta.url));
@@ -474,7 +367,7 @@ let activeCommand = 'command';
 
 /** The versioned result document: what `--json` prints and what `--report` writes. */
 function envelope(data: object, stage: string, outcome: string, nextActions: Array<{ command: string; args: string[]; step?: string }> = []): object {
-  return { ...data, schemaVersion: 1, stage, outcome, nextActions };
+  return { ...withLaunchWarnings(data), schemaVersion: 1, stage, outcome, nextActions };
 }
 
 function emitJson(data: object, stage: string, outcome: string, nextActions: Array<{ command: string; args: string[]; step?: string }> = []): void {
@@ -543,15 +436,17 @@ function emitCommandJson(data: object): void {
 }
 
 function fail(message: string, code: 1 | 2 | 5 = 2): never {
-  // 5: invalid usage (an unknown or refused option), JSON error code invalid-usage.
-  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: code === 5 ? 'invalid-usage' : code === 2 ? 'unavailable' : 'failed', message } }, 'command', code === 5 ? 'invalid' : code === 2 ? 'unavailable' : 'failed');
+  if (process.argv.includes('--json') && !jsonWritten) {
+    const kind = code === 5 ? 'invalid' : code === 2 ? 'unavailable' : 'failed';
+    emitJson({ error: { code: code === 5 ? 'invalid-usage' : kind, message } }, 'command', kind);
+  }
   console.error(`sitelooper: ${message}`);
   process.exit(code);
 }
 
 function printResult(res: ResultFrame, json: boolean): unknown {
   if (!res.ok) fail(res.error ?? 'unknown error', res.errorKind === 'infra' ? 2 : 1);
-  if (json) console.log(JSON.stringify(res.data, null, 2));
+  if (json) console.log(JSON.stringify(withLaunchWarnings(res.data), null, 2));
   return res.data;
 }
 
@@ -559,7 +454,20 @@ function printResult(res: ResultFrame, json: boolean): unknown {
 
 async function main(): Promise<void> {
   aliasLegacyEnv(); // honor legacy BROWSER_PILOT_* env vars — see paths.ts
-  const { command, positional, flags } = parseArgv(process.argv.slice(2));
+  const parsed = parseArgv(process.argv.slice(2));
+  let { command, positional } = parsed;
+  const { flags } = parsed;
+  // Hidden aliases and new homes: `debug script` is `script`; `session stop` is `stop`.
+  if (command === 'debug' && positional[0] === 'script') {
+    command = 'script';
+    positional = positional.slice(1);
+  } else if (command === 'session' && positional[0] === 'stop') {
+    command = 'stop';
+    positional = positional.slice(1);
+  }
+  if (command === 'debug' && positional[0] !== 'repair-procedures' && !flags.has('help')) {
+    fail(`unknown subcommand "debug ${positional[0] ?? ''}" (try: debug script, debug repair-procedures)`, 5);
+  }
   activeCommand = command;
   if (flags.has('version') || command === 'version') {
     console.log(compilerProvenance().version);
@@ -571,25 +479,37 @@ async function main(): Promise<void> {
     return;
   }
   if (!command || flags.has('help') || command === 'help') {
-    console.log(USAGE);
-    process.exit(command ? 0 : 2);
+    const { helpText } = await import('./cli/help.js');
+    const topic = command === 'help' ? positional[0] : command && command !== 'help' ? command : undefined;
+    const text = helpText(topic);
+    if (text === null) fail(`no help for "${topic}"; run sitelooper --help for the list of commands`, 5);
+    console.log(text);
+    process.exit(command || flags.has('help') ? 0 : 5);
   }
 
-  const session = validateSessionName(String(flags.get('session') ?? 'default'));
+  // --session > SITELOOPER_SESSION > the current session (record) > default; see cli/session.ts.
+  let resolvedSession = (() => {
+    try {
+      return resolveSession({ flag: flags.get('session') });
+    } catch (err) {
+      return fail((err as Error).message, 5);
+    }
+  })();
+  let session = resolvedSession.name;
   const json = flags.has('json');
   const verbose = flags.has('verbose');
   // --progress streams the agent's actions to stderr without the full --verbose
   // token accounting, so it composes with --json (JSON stays clean on stdout).
   const onProgress = verbose || flags.has('progress') ? (m: string) => console.error(`  · ${m}`) : undefined;
 
-  if (flags.has('force')) fail('--force was split: use --allow-demoted to permit a demoted pin, or --overwrite-spec to replace your spec', 2);
+  if (flags.has('force') && command !== 'init') fail('--force was split: use --allow-demoted to permit a demoted pin, or --overwrite-spec to replace your spec', 5);
   let instructionText: string | undefined;
   if (flags.has('instruction-file') || flags.has('stdin')) {
-    if (!['do', 'assert', 'rerecord'].includes(command)) fail('--instruction-file and --stdin are supported by do, assert and rerecord', 2);
-    if (flags.has('instruction-file') && flags.has('stdin')) fail('choose --instruction-file or --stdin', 2);
-    if (((command === 'do' || command === 'assert') && positional.length) || flags.has('instruction')) fail('supply the instruction only once', 2);
+    if (!['do', 'assert', 'rerecord'].includes(command)) fail('--instruction-file and --stdin are supported by do, assert and rerecord', 5);
+    if (flags.has('instruction-file') && flags.has('stdin')) fail('choose --instruction-file or --stdin', 5);
+    if (((command === 'do' || command === 'assert') && positional.length) || flags.has('instruction')) fail('supply the instruction only once', 5);
     const instruction = fs.readFileSync(flags.has('stdin') ? 0 : String(flags.get('instruction-file')), 'utf8').trim();
-    if (!instruction) fail('instruction input is empty', 2);
+    if (!instruction) fail('instruction input is empty', 5);
     instructionText = instruction;
     if (command === 'do' || command === 'assert') positional.push(instruction);
     else flags.set('instruction', instruction);
@@ -598,24 +518,28 @@ async function main(): Promise<void> {
   // "total $0.00" in double quotes was recorded as "total /bin/sh.00". Every
   // command, before anything runs or is recorded; see shared/shell-expansion.ts.
   const shellRefusal = flags.has('allow-shell-path') ? null : shellExpansionRefusal(process.argv.slice(2), instructionText);
-  if (shellRefusal) fail(shellRefusal, 2);
+  if (shellRefusal) fail(shellRefusal, 5);
 
   // Commands that don't need (or must not start) a daemon:
   if (command === 'init') {
-    const file = path.resolve('sitelooper.config.json');
-    const config = { vars: {}, requiredVars: [], outputDir: 'tests/sitelooper', snapshotFile: '.sitelooper/procedures.json', verificationRuns: 3, fixtureIsolation: false, playwright: {} };
-    fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { flag: 'wx' });
-    if (json) emitJson({ file, config }, 'project', 'created');
-    else console.log(`created ${file}; configure resetCommand or fixtureIsolation before build`);
+    let result;
+    try {
+      result = runInit(process.cwd(), { force: flags.has('force') });
+    } catch (err) {
+      if (err instanceof InitExistsError) fail(err.message, 5);
+      throw err;
+    }
+    if (json) emitJson({ file: result.file, config: result.config, detected: result.detected, remaining: result.remaining }, 'project', 'created');
+    else for (const line of initReport(result)) console.log(line);
     return;
   }
   if (command === 'flow' && positional[0] === 'export') {
-    if (!positional[1] || !flags.get('out')) fail('usage: flow export <flow> --out <bundle.json>', 2);
+    if (!positional[1] || !flags.get('out')) fail('usage: flow export <flow> --out <bundle.json>', 5);
     const outFile = path.resolve(String(flags.get('out')));
     const result = exportFlowBundle(positional[1], { outFile });
     if (json) emitJson(result, 'recorded', result.missingSkills.length ? 'blocked' : 'exported');
     else console.log(`exported ${outFile}`);
-    if (result.missingSkills.length) fail(`snapshot is incomplete; missing procedures: ${result.missingSkills.join(', ')}`, 2);
+    if (result.missingSkills.length) fail(`bundle is incomplete; missing procedures: ${result.missingSkills.join(', ')}`, 2);
     return;
   }
   if (command === 'build') {
@@ -631,7 +555,7 @@ async function main(): Promise<void> {
   }
   if (command === 'config' && positional[0] === 'set') {
     const [, key, value] = positional;
-    if (!key || value === undefined) fail('usage: config set <provider|model|fallbackModel|baseUrl|apiKey|jev|jevApiKey|jevModel|vision|visionAuto> <value>', 2);
+    if (!key || value === undefined) fail('usage: config set <provider|model|fallbackModel|baseUrl|apiKey|jev|jevApiKey|jevModel|vision|visionAuto> <value>', 5);
     const merged = writeGlobalConfig({ [key]: value });
     const shown = { ...merged, ...(merged.apiKey ? { apiKey: '***' } : {}), ...(merged.jevApiKey ? { jevApiKey: '***' } : {}) };
     console.log(`${globalConfigPath()}: ${JSON.stringify(shown)}`);
@@ -642,11 +566,17 @@ async function main(): Promise<void> {
     const { runDoctor } = await import('./doctor.js');
     process.exit(await runDoctor(json));
   }
-  if (command === 'skills' && positional[0] === 'repair') {
+  // `procedures` is the user-facing name of `skills` (kept as a hidden alias);
+  // `debug repair-procedures` is the new home of `skills repair`.
+  if (command === 'debug' && positional[0] === 'repair-procedures') {
     await repairCommand(positional, flags, json);
     return;
   }
-  if (command === 'skills') {
+  if ((command === 'skills' || command === 'procedures') && positional[0] === 'repair') {
+    await repairCommand(positional, flags, json);
+    return;
+  }
+  if (command === 'skills' || command === 'procedures') {
     skillsCommand(positional, flags, json);
     return;
   }
@@ -662,6 +592,11 @@ async function main(): Promise<void> {
     await repairFlowCommand(positional, flags, json, onProgress);
     return;
   }
+  if (command === 'verify') {
+    flags.set('ready', true);
+    checkSpecCommand(positional, flags, json, onProgress);
+    return;
+  }
   if (command === 'check') {
     checkSpecCommand(positional, flags, json, onProgress);
     return;
@@ -671,11 +606,24 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'session') {
-    if (positional[0] !== 'list') fail(`unknown subcommand "session ${positional[0] ?? ''}" (try: session list)`);
+    if (positional[0] !== 'list') fail(`unknown subcommand "session ${positional[0] ?? ''}" (try: session list)`, 5);
     await listSessions(json);
     return;
   }
-  if (command === 'stop') {
+  if (command === 'save') {
+    // `save [<name>]` is `stop --save-flow <name>` for the resolved session (cli/record.ts).
+    if (flags.has('all')) fail('save stops one session; to stop them all use stop --all', 5);
+    try {
+      flags.set('save-flow', parseSaveArgs(positional, session, resolvedSession.current));
+    } catch (err) {
+      if (err instanceof UsageError) fail(err.message, 5);
+      throw err;
+    }
+  }
+  if (command === 'stop' && flags.has('no-export') && !flags.get('save-flow')) fail('--no-export goes with --save-flow <name>', 5);
+  if (command === 'stop' || command === 'save') {
+    const note = flags.has('all') ? null : sessionNote(resolvedSession);
+    if (note) console.error(note);
     // --all includes the default session outright: a daemon that never wrote a
     // file has no session directory to be found by (sessionNames).
     const names = flags.has('all') ? sessionNames({ includeDefault: true }) : [session];
@@ -687,6 +635,7 @@ async function main(): Promise<void> {
       } catch {
         results.push({ session: name, status: 'not-running' });
         if (!json && !flags.has('all')) console.log(`not running: ${name}`);
+        clearCurrentSession({ onlyIf: name });
         continue;
       }
       try {
@@ -707,7 +656,18 @@ async function main(): Promise<void> {
         const res = await request(conn, 'stop', { saveFlow: flags.get('save-flow') || undefined }, undefined, stopTimeout);
         if (!res.ok) throw new Error(res.error ?? 'stop failed');
         const data = res.data as { preempted?: boolean; videos?: string[]; flow?: { path?: string; name?: string; steps?: number; vars?: string[]; warnings?: string[]; error?: string } } | undefined;
-        results.push({ ...data, session: name, status: data?.flow?.error ? 'failed' : 'stopped' });
+        clearCurrentSession({ onlyIf: name });
+        // Inside a project the saved flow is also exported to <bundleDir>/<name>.json (--no-export skips it).
+        let bundle: { file: string; missingSkills: string[] } | null = null;
+        let bundleError: string | undefined;
+        if (data?.flow?.path && !data.flow.error && flags.get('save-flow')) {
+          try {
+            bundle = exportSavedFlow({ name: String(flags.get('save-flow')), flowPath: data.flow.path, noExport: flags.has('no-export') });
+          } catch (err) {
+            bundleError = (err as Error).message;
+          }
+        }
+        results.push({ ...data, session: name, status: data?.flow?.error ? 'failed' : 'stopped', ...(bundle ? { bundle } : {}), ...(bundleError ? { bundleError } : {}) });
         if (!json) {
           console.log(`stopped: ${name}${data?.preempted ? ' (interrupted a running instruction)' : ''}`);
           for (const video of data?.videos ?? []) console.log(`  video: ${video}`);
@@ -716,7 +676,10 @@ async function main(): Promise<void> {
             console.log(`  flow "${data.flow.name}" saved: ${data.flow.steps} step(s)${data.flow.vars?.length ? `, vars ${data.flow.vars.join(', ')}` : ''} → ${data.flow.path}`);
             for (const w of data.flow.warnings ?? []) console.error(`  warning: ${w}`);
           }
+          if (bundle) console.log(`  bundle: ${bundle.file}`);
         }
+        if (bundle?.missingSkills.length) console.error(`  warning: the bundle is incomplete; missing procedures: ${bundle.missingSkills.join(', ')}`);
+        if (bundleError) console.error(`  warning: the flow was saved but its bundle was not exported: ${bundleError}`);
       } catch (err) {
         results.push({ session: name, status: 'failed', error: (err as Error).message });
         console.error(`sitelooper: could not stop ${name}: ${(err as Error).message}`);
@@ -725,21 +688,69 @@ async function main(): Promise<void> {
       }
     }
     const failed = results.some((result) => result.status === 'failed');
-    if (json) emitJson({ sessions: results, artifacts: results.flatMap((r) => r.flow?.path ? [r.flow.path] : []) }, 'recorded', failed ? 'failed' : 'success');
-    if (failed) process.exit(1);
+    // `save` saved nothing when its session was not running: a failure, not a quiet success.
+    const unsaved = command === 'save' && results.every((r) => r.status === 'not-running');
+    const artifacts = results.flatMap((r) => [...(r.flow?.path ? [r.flow.path] : []), ...(r.bundle ? [(r.bundle as { file: string }).file] : [])]);
+    if (unsaved && !json) console.error(`sitelooper: session "${session}" is not running; nothing was saved`);
+    if (json) emitJson({ sessions: results, artifacts }, 'recorded', failed || unsaved ? 'failed' : 'success');
+    if (failed || unsaved) process.exit(1);
     return;
   }
 
-  const requestedBrowser = await applyBrowserFlags(flags, command === 'run' ? positional[0] : undefined).catch((err) => fail((err as Error).message, 2));
-  const conn = await connectOrSpawn(session, {
-    headed: flags.has('headed'),
-    record: flags.has('record'),
-    script: flags.has('script'),
-    // `run <flow>` replays from the skill store and has nothing to replay
-    // without one (runFlow's "no skill store" on every step), so it asks for one.
-    learn: flags.has('learn') || command === 'run',
-  }).catch((err) => fail(err.message));
-  if (requestedBrowser) await warnIfSessionBrowserDiffers(conn, session, requestedBrowser);
+  if (command === 'record') {
+    // `record <name> <url>`: its own session (default <name>), learning on; see cli/record.ts.
+    try {
+      const args = parseRecordArgs(positional, flags);
+      session = args.session;
+      resolvedSession = { name: session, source: 'flag', current: resolvedSession.current };
+    } catch (err) {
+      if (err instanceof UsageError) fail(err.message, 5);
+      throw err;
+    }
+  } else if (resolvedSession.source === 'current') {
+    // A current-session file whose session has gone is dropped, not revived.
+    resolvedSession = await dropStaleCurrentSession(resolvedSession);
+    session = resolvedSession.name;
+  }
+  const implicit = sessionNote(resolvedSession);
+  if (implicit) console.error(implicit);
+  if (command === 'run' && positional[0]) {
+    // A flow found in a bundle (a path, <bundleDir>/<name>.json, or the legacy
+    // snapshot holding it) replays with that bundle's procedures, staged in a
+    // scratch store; a flow in the user store replays as before.
+    const staged = (() => {
+      try {
+        return stageRunBundle(positional[0], flowLookup(loadProjectConfig()));
+      } catch (err) {
+        return fail((err as Error).message, 5);
+      }
+    })();
+    if (staged) {
+      process.env.SITELOOPER_SKILLS = '1';
+      process.env.SITELOOPER_SKILLS_DIR = staged.skillsDir;
+      positional[0] = staged.flowFile;
+      console.error(`run: using the bundle ${staged.bundleFile}`);
+    }
+  }
+  const requestedBrowser = await applyBrowserFlags(flags, command === 'run' ? positional[0] : undefined).catch((err) => fail((err as Error).message, 5));
+  let runningPing: PingInfo | null = null;
+  const conn = await connectOrSpawn(
+    session,
+    {
+      headed: flags.has('headed'),
+      record: flags.has('record'),
+      script: flags.has('script'),
+      // `run <flow>` replays from the skill store and has nothing to replay
+      // without one (runFlow's "no skill store" on every step), so it asks for one.
+      learn: flags.has('learn') || command === 'run' || command === 'record',
+    },
+    (ping) => (runningPing = ping),
+  ).catch((err) => fail(err.message));
+  // Launch-only flags given to a session that was already running: one warning each (cli/launch-flags.ts).
+  if (runningPing) {
+    const running = requestedBrowser ? await runningBrowser(conn) : undefined;
+    noteLaunchWarnings(launchFlagWarnings({ flags, session, ping: runningPing, wanted: requestedBrowser, running }));
+  }
 
   try {
     switch (command) {
@@ -750,7 +761,7 @@ async function main(): Promise<void> {
       case 'assert': {
         const asserting = command === 'assert';
         const instruction = positional.join(' ').trim();
-        if (!instruction) fail(asserting ? 'assert requires a condition sentence' : 'do requires an instruction', 2);
+        if (!instruction) fail(asserting ? 'assert requires a condition sentence' : 'do requires an instruction', 5);
         const res = await request(
           conn,
           asserting ? 'assert' : 'do',
@@ -826,7 +837,7 @@ async function main(): Promise<void> {
           if (data.skill?.invoked) {
             const k = data.skill;
             console.log(
-              `  skill: ${k.tier === 'A' ? 'replayed without the model' : 'replayed'} ${k.invoked} ${k.stepsReplayed}/${k.stepsTotal} steps${k.repaired ? ' — agent repaired the rest' : ''}${k.refused ? ' (refused)' : ''}`,
+              `  procedure: ${k.tier === 'A' ? 'replayed without the model' : 'replayed'} ${k.invoked} ${k.stepsReplayed}/${k.stepsTotal} steps${k.repaired ? ' — agent repaired the rest' : ''}${k.refused ? ' (refused)' : ''}`,
             );
           }
           if (data.learned) {
@@ -881,7 +892,7 @@ async function main(): Promise<void> {
       case 'var': {
         const spec = positional.join(' ');
         const eq = spec.indexOf('=');
-        if (eq < 1) fail('usage: var <name>=<value>', 2);
+        if (eq < 1) fail('usage: var <name>=<value>', 5);
         const data = printResult(await request(conn, 'var', { name: spec.slice(0, eq).trim(), value: spec.slice(eq + 1) }), json) as { vars: Record<string, string> };
         if (!json) console.log(`vars: ${Object.entries(data.vars).map(([k, v]) => `${k}=${v}`).join(', ')}`);
         break;
@@ -889,7 +900,7 @@ async function main(): Promise<void> {
 
       case 'run': {
         const flowName = positional[0];
-        if (!flowName) fail('run requires a flow name (see: flow list)', 2);
+        if (!flowName) fail('run requires a flow name (see: flow list)', 5);
         const vars: Record<string, string> = {};
         // --var k=v may repeat; parseArgv keeps only the last, so re-scan argv.
         for (let i = 0; i < process.argv.length - 1; i++) {
@@ -936,8 +947,20 @@ async function main(): Promise<void> {
         break;
       }
 
+      case 'record': {
+        const [flowName, url] = positional;
+        const data = printResult(await request(conn, 'open', { url }, onProgress), false) as { url: string; title: string };
+        const file = writeCurrentSession({ session, flow: flowName });
+        if (json) emitJson({ session, flow: flowName, url: data.url, title: data.title, currentSessionFile: file }, 'recording', 'started');
+        else {
+          console.log(`recording "${flowName}" in session ${session}: ${data.title} - ${data.url}`);
+          console.log(`next: sitelooper do "<one outcome and its check>" ... then sitelooper save`);
+        }
+        break;
+      }
+
       case 'open': {
-        if (!positional[0]) fail('open requires a URL', 2);
+        if (!positional[0]) fail('open requires a URL', 5);
         const data = printResult(await request(conn, 'open', { url: positional[0] }, onProgress), json) as {
           url: string;
           title: string;
@@ -948,7 +971,7 @@ async function main(): Promise<void> {
 
       case 'brief': {
         const file = positional[0];
-        if (!file || !fs.existsSync(file)) fail(`brief requires an existing file (got: ${file ?? 'nothing'})`, 2);
+        if (!file || !fs.existsSync(file)) fail(`brief requires an existing file (got: ${file ?? 'nothing'})`, 5);
         const text = fs.readFileSync(path.resolve(file), 'utf8');
         const data = printResult(await request(conn, 'brief', { text, append: flags.has('append') }), json) as {
           briefingChars: number;
@@ -959,7 +982,7 @@ async function main(): Promise<void> {
 
       case 'note': {
         const text = positional.join(' ').trim();
-        if (!text) fail('note requires text', 2);
+        if (!text) fail('note requires text', 5);
         const data = printResult(await request(conn, 'note', { text }), json) as { notes: number };
         if (!json) console.log(`noted (${data.notes} notes in session)`);
         break;
@@ -1025,7 +1048,7 @@ async function main(): Promise<void> {
       }
 
       default:
-        fail(`unknown command "${command}"\n\n${USAGE}`, 2);
+        fail(`unknown command "${command}"; run sitelooper --help for the commands`, 5);
     }
   } finally {
     conn.destroy();
@@ -1095,14 +1118,14 @@ function skillsCommand(positional: string[], flags: Map<string, string | boolean
     }
     case 'show': {
       const id = positional[1];
-      if (!id) fail('usage: skills show <id>', 2);
+      if (!id) fail('usage: procedures show <id>', 5);
       const s = store.get(id);
       if (!s) {
         // `get` excludes a procedure this build refuses, so "no skill" would
         // send someone looking for a file that is sitting right there.
         const refused = store.unreadable.find((u) => u.id === id);
         if (refused) fail(`${id} ${refused.why} (${refused.file})`, 1);
-        fail(`no skill ${id}`, 1);
+        fail(`no procedure ${id}`, 1);
       }
       if (json) {
         console.log(JSON.stringify(s, null, 2));
@@ -1149,8 +1172,8 @@ function skillsCommand(positional: string[], flags: Map<string, string | boolean
     }
     case 'rm': {
       const id = positional[1];
-      if (!id) fail('usage: skills rm <id>', 2);
-      if (!store.remove(id)) fail(`no skill ${id}`, 1);
+      if (!id) fail('usage: procedures rm <id>', 5);
+      if (!store.remove(id)) fail(`no procedure ${id}`, 1);
       console.log(`removed ${id}`);
       return;
     }
@@ -1158,15 +1181,15 @@ function skillsCommand(positional: string[], flags: Map<string, string | boolean
       if (flags.has('all')) {
         let n = 0;
         for (const o of store.origins()) n += store.clear(o);
-        console.log(`cleared ${n} skill(s) across all origins`);
+        console.log(`cleared ${n} procedure(s) across all origins`);
         return;
       }
-      if (!origin) fail('usage: skills clear --origin <origin> | --all', 2);
-      console.log(`cleared ${store.clear(origin)} skill(s) for ${origin}`);
+      if (!origin) fail('usage: procedures clear --origin <origin> | --all', 5);
+      console.log(`cleared ${store.clear(origin)} procedure(s) for ${origin}`);
       return;
     }
     default:
-      fail(`unknown subcommand "skills ${sub}" (try: list, show <id>, rm <id>, clear)`, 2);
+      fail(`unknown subcommand "procedures ${sub}" (try: list, show <id>, rm <id>, clear)`, 5);
   }
 }
 
@@ -1211,12 +1234,12 @@ function flowCommand(positional: string[], json: boolean): void {
     console.log(`starts at: ${flow.startUrl}`);
     console.log(flow.vars.length ? `vars: ${flow.vars.join(', ')}` : 'vars: none');
     for (const st of flow.steps) {
-      console.log(`  ${st.id}${st.skill ? ` [${st.skill}]` : ' [no skill]'}${st.outputs.length ? ` → ${st.outputs.join(', ')}` : ''}`);
+      console.log(`  ${st.id}${st.skill ? ` [${st.skill}]` : ' [no procedure]'}${st.outputs.length ? ` → ${st.outputs.join(', ')}` : ''}`);
       console.log(`     ${st.instruction.length > 120 ? st.instruction.slice(0, 120) + '…' : st.instruction}`);
     }
     return;
   }
-  fail(`unknown "flow ${op}" (try: list, show <name>)`, 2);
+  fail(`unknown "flow ${op}" (try: list, show <name>)`, 5);
 }
 
 // --- compile (reads the flow + skill store directly; no daemon involved) ---
@@ -1225,7 +1248,7 @@ function flowCommand(positional: string[], json: boolean): void {
 function styleFlag(flags: Map<string, string | boolean>): SpecStyle | undefined {
   if (!flags.has('style')) return undefined;
   const value = String(flags.get('style') ?? '');
-  if (!isSpecStyle(value)) fail(`--style takes readable or runtime (got ${JSON.stringify(value)})`, 2);
+  if (!isSpecStyle(value)) fail(`--style takes readable or runtime (got ${JSON.stringify(value)})`, 5);
   return value;
 }
 
@@ -1247,7 +1270,7 @@ function compileOutDir(target: string, flags: Map<string, string | boolean>, out
 function compileOptions(target: string, flags: Map<string, string | boolean>, project: ReturnType<typeof loadProjectConfig>) {
   return {
     outDir: compileOutDir(target, flags, project.outputDir),
-    snapshotFile: fs.existsSync(project.snapshotFile) ? project.snapshotFile : undefined,
+    ...flowLookup(project),
     allowDemoted: flags.has('allow-demoted'),
     overwriteSpec: flags.has('overwrite-spec'),
     style: styleFlag(flags),
@@ -1262,10 +1285,10 @@ function fileStyle(file: string): SpecStyle {
 
 async function compileCommand(positional: string[], flags: Map<string, string | boolean>, json: boolean): Promise<void> {
   const flowNameOrPath = positional[0];
-  if (!flowNameOrPath) fail('usage: compile <flow-or-bundle> [--out <dir>] [--allow-demoted] [--overwrite-spec] [--style readable|runtime] [--standalone] [--json]', 2);
+  if (!flowNameOrPath) fail('usage: compile <flow-or-bundle> [--out <dir>] [--allow-demoted] [--overwrite-spec] [--style readable|runtime] [--standalone] [--json]', 5);
   const project = loadProjectConfig();
   const options = { ...compileOptions(flowNameOrPath, flags, project), standalone: flags.has('standalone') };
-  if (options.standalone && options.style !== 'readable') fail('--standalone hands over a readable file: pass --style readable with it', 2);
+  if (options.standalone && options.style !== 'readable') fail('--standalone hands over a readable file: pass --style readable with it', 5);
   let result: ReturnType<typeof compileFlow>;
   try {
     result = compileFlow(flowNameOrPath, options);
@@ -1288,6 +1311,8 @@ async function compileCommand(positional: string[], flags: Map<string, string | 
       console.error(`re-record the step(s) with the fix command above${onlyDemoted ? ', or pass --allow-demoted to compile the demoted or unproven pin anyway' : ''}.`);
     } else {
       console.log(`flow: ${result.flowFile}${result.style === 'readable' ? ' (readable style)' : ''}`);
+      if (result.dataFile) console.log(`data: ${result.dataFile}\nruntime: ${result.runtimeFile}`);
+      for (const removed of result.removedRuntimes ?? []) console.log(`removed: ${removed} (no flow uses it)`);
       console.log(result.specFile ? `spec: ${result.specFile}` : 'spec: unchanged (already exists — pass --overwrite-spec to overwrite)');
     }
     // Anything the emitter said that no diagnostic above already carries.
@@ -1299,7 +1324,7 @@ async function compileCommand(positional: string[], flags: Map<string, string | 
     const codes = [...new Set(result.diagnostics.filter((d) => d.severity === 'error').map((d) => d.code))];
     fail(
       codes.every((c) => c === 'demoted-pin' || c === 'unproven-pin')
-        ? `refused: a step is pinned to a ${codes.includes('unproven-pin') ? (codes.includes('demoted-pin') ? 'demoted or unproven' : 'unproven') : 'demoted'} skill — see the diagnostics above (--allow-demoted compiles it anyway)`
+        ? `refused: a step is pinned to a ${codes.includes('unproven-pin') ? (codes.includes('demoted-pin') ? 'demoted or unproven' : 'unproven') : 'demoted'} procedure — see the diagnostics above (--allow-demoted compiles it anyway)`
         : `refused: ${codes.join(', ')} — see the diagnostics above`,
       2,
     );
@@ -1328,8 +1353,8 @@ function checkSpecCommand(
   onProgress?: (m: string) => void,
 ): void {
   const file = positional[0];
-  if (!file) fail('usage: check <name.flow.ts> [--var k=v ...] [--reset-cmd "<cmd>"] [--json]', 2);
-  if (!fs.existsSync(file)) fail(`could not read ${file}`, 2);
+  if (!file) fail('usage: check <name.flow.ts> [--var k=v ...] [--reset-cmd "<cmd>"] [--json]', 5);
+  if (!fs.existsSync(file)) fail(`could not read ${file}`, 5);
   if (flags.has('ready')) {
     readinessCommand(file, flags, json, onProgress);
     return;
@@ -1382,7 +1407,7 @@ function readinessCommand(file: string, flags: Map<string, string | boolean>, js
     requiredInputs: config.requiredVars,
     negativeSpec: flags.get('negative-spec') ? path.resolve(String(flags.get('negative-spec'))) : config.negativeSpec,
     ...(flags.has('faults') ? { faults: flags.get('faults') === 'all' ? ('all' as const) : ('step' as const) } : {}),
-    snapshotFile: fs.existsSync(config.snapshotFile) ? config.snapshotFile : undefined,
+    ...flowLookup(config),
     onProgress: onProgress ?? ((m: string) => console.error(m)),
   });
   if (json) emitJson({ style: compilation?.style ?? fileStyle(file), ...extra, ...(compilation ? { compilation } : {}), readiness: result }, result.state, result.outcome);
@@ -1402,12 +1427,12 @@ function readinessCommand(file: string, flags: Map<string, string | boolean>, js
 }
 
 async function buildCommand(positional: string[], flags: Map<string, string | boolean>, json: boolean, onProgress?: (m: string) => void): Promise<void> {
-  if (!positional[0]) fail('usage: build <flow-or-bundle> [--var k=v] [--reset-cmd <cmd> | --fixture-isolation] [--converge [N] | --no-converge] [--rerecord-runs n] [--json]', 2);
+  if (!positional[0]) fail('usage: build <flow-or-bundle> [--var k=v] [--reset-cmd <cmd> | --fixture-isolation] [--converge [N] | --no-converge] [--rerecord-runs n] [--json]', 5);
   const config = loadProjectConfig();
-  if (flags.has('converge') && flags.has('no-converge')) fail('--converge and --no-converge contradict each other', 2);
+  if (flags.has('converge') && flags.has('no-converge')) fail('--converge and --no-converge contradict each other', 5);
   if (flags.has('converge')) {
     const raw = String(flags.get('converge') ?? '');
-    if (raw !== '' && (!Number.isInteger(Number(raw)) || Number(raw) < 1)) fail('--converge takes a positive round count (default 3)', 2);
+    if (raw !== '' && (!Number.isInteger(Number(raw)) || Number(raw) < 1)) fail('--converge takes a positive round count (default 3)', 5);
   }
   let hasModelKey = false;
   try { hasModelKey = Boolean(resolveProviderConfig({ provider: flags.get('provider') ? String(flags.get('provider')) : undefined, model: flags.get('model') ? String(flags.get('model')) : undefined }).apiKey); } catch { /* unknown provider: no usable model */ }
@@ -1479,10 +1504,10 @@ async function convergeBuild(positional: string[], flags: Map<string, string | b
 async function convergeLoop(positional: string[], flags: Map<string, string | boolean>, json: boolean, onProgress: ((m: string) => void) | undefined, maxRounds: number, modelAvailable: boolean): Promise<{ result: Awaited<ReturnType<typeof converge>>; last: ReturnType<typeof compileFlow> | null }> {
   const config = loadProjectConfig();
   const rerecordRuns = flags.has('rerecord-runs') ? Number(flags.get('rerecord-runs')) : 2;
-  if (!Number.isInteger(rerecordRuns) || rerecordRuns < 1) fail('--rerecord-runs takes a positive integer', 2);
+  if (!Number.isInteger(rerecordRuns) || rerecordRuns < 1) fail('--rerecord-runs takes a positive integer', 5);
   const resetCmd = flags.get('reset-cmd') ? String(flags.get('reset-cmd')) : config.resetCommand;
   const say = (m: string) => console.error(m);
-  const snapshotFile = fs.existsSync(config.snapshotFile) ? config.snapshotFile : undefined;
+  const lookup = flowLookup(config);
   // Resolved once, before the first compile writes anything: a readable file
   // named as the target stays the target (and its directory the output) every round.
   const options = compileOptions(positional[0], flags, config);
@@ -1502,7 +1527,7 @@ async function convergeLoop(positional: string[], flags: Map<string, string | bo
       sub.set('runs', String(o.runs));
       if (o.outputs.length) {
         // The step's own instruction, plus the values a later step uses: a re-record that never reads them cannot publish them (fwod88-cv2).
-        const base = resolveRerecordInput(positional[0], snapshotFile).flow.steps.find((st) => st.id === step)?.instruction ?? '';
+        const base = resolveRerecordInput(positional[0], lookup).flow.steps.find((st) => st.id === step)?.instruction ?? '';
         sub.set('instruction', `${base}\n\nA later step of this flow uses these values, so before you report, read each one from the page with \`read\` (label=<name>) and report it under exactly this name: ${o.outputs.join(', ')}.`);
       }
       const { ok, payload } = await rerecordFlow([positional[0], step], sub, json, onProgress, false);
@@ -1549,7 +1574,7 @@ async function listSessions(json: boolean): Promise<void> {
   else for (const r of rows) console.log(`${r.session}  ${r.running ? `running (pid ${r.pid})` : 'stopped'}`);
 }
 
-main().catch((err) => fail(err?.message ?? String(err)));
+main().catch((err) => fail(err?.message ?? String(err), err instanceof UsageError || err instanceof ProjectConfigError ? 5 : 2));
 
 // --- post-session repair (SLOW MODE) ---
 
@@ -1566,7 +1591,7 @@ main().catch((err) => fail(err?.message ?? String(err)));
  */
 async function repairCommand(positional: string[], flags: Map<string, string | boolean>, json: boolean): Promise<void> {
   const file = String(flags.get('drift') ?? positional[1] ?? '');
-  if (!file) fail('usage: skills repair --drift <run-drift.json> [--dry-run] [--model M]', 2);
+  if (!file) fail('usage: debug repair-procedures --drift <run-drift.json> [--dry-run] [--model M]', 5);
   let tickets: DriftTicket[];
   try {
     tickets = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1780,9 +1805,10 @@ async function repairFlowCommand(
   if (removed) fail(removed, 5);
   let source: string;
   try {
-    source = fs.readFileSync(file, 'utf8');
+    // A split runtime flow is read with its data file (flow-set.ts).
+    source = readFlowSource(file);
   } catch (err) {
-    return fail(`could not read ${file}: ${(err as Error).message}`, 2);
+    return fail(`could not read ${file}: ${(err as Error).message}`, 5);
   }
   // Repair always proposes (spec/proposal.ts): to --propose, else <name>.repair.json beside the file.
   const proposalFile = repairProposalFile(file, flags);
@@ -1792,16 +1818,16 @@ async function repairFlowCommand(
     before = liftFlowFile(source).spec;
   } catch (err) {
     if (err instanceof LiftError) {
-      return fail(`this file was edited by hand or is not a sitelooper flow file; refusing to repair — ${err.message}`, 2);
+      return fail(`this file was edited by hand or is not a sitelooper flow file; refusing to repair — ${err.message}`, 5);
     }
     throw err;
   }
 
   const vars = { ...loadProjectConfig().vars, ...varFlags() };
   const missingVars = before.vars.filter((v) => !(v in vars));
-  if (missingVars.length) fail(`flow "${before.name}" needs --var for: ${missingVars.join(', ')}`, 2);
+  if (missingVars.length) fail(`flow "${before.name}" needs --var for: ${missingVars.join(', ')}`, 5);
   const converge = flags.has('converge') ? Number(flags.get('converge')) : 1;
-  if (!Number.isInteger(converge) || converge < 0) fail('--converge takes a non-negative integer', 2);
+  if (!Number.isInteger(converge) || converge < 0) fail('--converge takes a non-negative integer', 5);
   const resetCmd = flags.get('reset-cmd') ? String(flags.get('reset-cmd')) : loadProjectConfig().resetCommand;
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitelooper-repair-'));
@@ -2035,7 +2061,7 @@ async function repairFlowCommand(
       for (const d of ds) console.error(formatDiagnostic(d));
       printChanges('--- changes (not written) ---', diff);
       console.error(
-        `refusing to propose a repair of ${file}: ${ds.map((d) => d.step).join(', ')} need re-recording, not repair — the run only passed because another skill covered the step`,
+        `refusing to propose a repair of ${file}: ${ds.map((d) => d.step).join(', ')} need re-recording, not repair — the run only passed because another procedure covered the step`,
       );
     }
     process.exit(1);
@@ -2137,7 +2163,7 @@ async function repairFlowCommand(
   // chain that lowers fine for replay and transpiles to a call that never
   // resolves passes every gate), and a proposal without a clean one cannot be
   // applied. It is one more real run, so it gets its own {n} slot and reset.
-  const candidate = stageProposal(file, emitted.source);
+  const candidate = stageProposal(file, emitted.files);
   try {
     specCheck = runSpecCheck({
       ...checkOptions(flags), flowFile: candidate.flowFile,
@@ -2157,7 +2183,7 @@ async function repairFlowCommand(
     fail('the user spec changed during proposal verification; create a new proposal', 2);
   }
   const proposal = saveProposal(proposalFile, {
-    target: path.resolve(file), originalHash: sourceHash(source), source: emitted.source,
+    target: path.resolve(file), originalHash: sourceHash(source), source: candidate.source, ...(candidate.files ? { files: candidate.files } : {}),
     specFile: candidate.originalSpec, candidateFile: candidate.flowFile, candidateSpec: candidate.specFile,
     changes: changed, liveExecutions: runs.length + (specCheck.ran ? 1 : 0), verification: specCheck,
   });
@@ -2170,7 +2196,7 @@ function repairProposalFile(file: string, flags: Map<string, string | boolean>):
   if (given === true || given === '') fail('--propose takes a file: repair <name.flow.ts> --propose <proposal.json>', 5);
   if (given) {
     const named = path.resolve(String(given));
-    if (fs.existsSync(named)) fail(`proposal already exists: ${named}`, 2);
+    if (fs.existsSync(named)) fail(`proposal already exists: ${named}`, 5);
     return named;
   }
   const fallback = defaultProposalFile(file);
@@ -2321,21 +2347,21 @@ async function rerecordFlow(
   const usage =
     'usage: rerecord <flow-name-or-path> <step-id> [--instruction "<text>"] [--var k=v ...] [--runs n] [--reset-cmd "<cmd>"] [--json]';
   const [nameOrPath, stepId] = positional;
-  if (!nameOrPath || !stepId) fail(usage, 2);
+  if (!nameOrPath || !stepId) fail(usage, 5);
 
   const projectConfig = loadProjectConfig();
-  const input = resolveRerecordInput(nameOrPath, fs.existsSync(projectConfig.snapshotFile) ? projectConfig.snapshotFile : undefined);
+  const input = resolveRerecordInput(nameOrPath, flowLookup(projectConfig));
   const { file } = input;
   let flow = input.flow;
   try {
     if (recover) flow = insertOmittedStep(flow, stepId, recover.after, recover.instruction);
   } catch (err) {
-    if (err instanceof RerecordError) return fail(err.message, 2);
+    if (err instanceof RerecordError) return fail(err.message, 5);
     throw err;
   }
 
   const runsWanted = flags.has('runs') ? Number(flags.get('runs')) : 2;
-  if (!Number.isInteger(runsWanted) || runsWanted < 1) fail('--runs takes a positive integer', 2);
+  if (!Number.isInteger(runsWanted) || runsWanted < 1) fail('--runs takes a positive integer', 5);
   const instruction = flags.get('instruction') ? String(flags.get('instruction')) : undefined;
   const resetCmd = flags.get('reset-cmd') ? String(flags.get('reset-cmd')) : loadProjectConfig().resetCommand;
 
@@ -2347,12 +2373,12 @@ async function rerecordFlow(
   try {
     patched = unpinStep(flow, stepId, instruction);
   } catch (err) {
-    if (err instanceof RerecordError) return fail(err.message, 2);
+    if (err instanceof RerecordError) return fail(err.message, 5);
     throw err;
   }
   const vars = { ...loadProjectConfig().vars, ...varFlags() };
   const missingVars = flow.vars.filter((v) => !(v in vars));
-  if (missingVars.length) fail(`flow "${flow.name}" needs --var for: ${missingVars.join(', ')}`, 2);
+  if (missingVars.length) fail(`flow "${flow.name}" needs --var for: ${missingVars.join(', ')}`, 5);
 
   const say = (m: string) => {
     if (json) console.error(m);
@@ -2459,7 +2485,7 @@ async function rerecordFlow(
       recompiled = recompileAfterRerecord(input, {
         style: styleFlag(flags),
         outDir: compileOutDir(nameOrPath, flags, projectConfig.outputDir),
-        snapshotFile: fs.existsSync(projectConfig.snapshotFile) ? projectConfig.snapshotFile : undefined,
+        ...flowLookup(projectConfig),
       });
     } catch (err) {
       console.error(`  warning: the re-record succeeded but recompiling failed: ${(err as Error).message}`);

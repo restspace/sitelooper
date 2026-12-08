@@ -13,6 +13,8 @@
  *    spec beats both, and (runtime) the drift attachment is on the report.
  * A spec scaffolded by 0.8 runs over the same runtime module.
  *
+ * Runtime runs both as the split set compile writes and as a 0.8 single file.
+ *
  * Browser-gated: BP_BROWSER_TESTS=1 npx vitest run test/spec-fixture.browser.test.ts --pool=forks --poolOptions.forks.maxForks=1
  */
 import fs from 'node:fs';
@@ -22,6 +24,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { emitFlowFile, emitSpecFile } from '../src/spec/emit.js';
 import { emitReadableFlowFile } from '../src/spec/emit-readable.js';
 import { resolvePlaywrightTest } from '../src/spec/check.js';
+import { writeFlowSet } from '../src/spec/flow-set.js';
 import type { SpecFlow } from '../src/spec/ir.js';
 import { scaffold08 } from './fixture/scaffold-08.js';
 
@@ -80,9 +83,17 @@ d('the flow fixture under plain Playwright', () => {
     }],
   });
 
-  const write = (style: 'runtime' | 'readable', spec: string = emitSpecFile(flow())) => {
-    const source = style === 'runtime' ? emitFlowFile(flow(), { tier: 'plain' }).source : emitReadableFlowFile(flow(), { compilerVersion: 'test', bundleRelPath: null }).source;
-    fs.writeFileSync(path.join(dir, 'tickets.flow.ts'), source);
+  /** `runtime` is the split layout compile writes (flow + data + shared runtime); `runtime-single` the 0.8 one-file layout. */
+  const write = (style: 'runtime' | 'runtime-single' | 'readable', spec: string = emitSpecFile(flow())) => {
+    const flowFile = path.join(dir, 'tickets.flow.ts');
+    if (style === 'runtime') {
+      writeFlowSet(flowFile, emitFlowFile(flow(), { tier: 'plain' }).files);
+      expect(fs.existsSync(path.join(dir, 'tickets.flow.data.ts'))).toBe(true);
+      expect(fs.readFileSync(flowFile, 'utf8')).toContain('export { flowTest as test, expect };');
+    } else {
+      const source = style === 'runtime-single' ? emitFlowFile(flow(), { tier: 'plain' }).source : emitReadableFlowFile(flow(), { compilerVersion: 'test', bundleRelPath: null }).source;
+      fs.writeFileSync(flowFile, source);
+    }
     fs.writeFileSync(path.join(dir, 'tickets.spec.ts'), spec);
   };
 
@@ -106,7 +117,7 @@ d('the flow fixture under plain Playwright', () => {
       .replace('async ({ flow })', 'async ({ flow, page })')
       .replace('  // Your assertions.', `  expect(page.viewportSize()).toEqual({ width: ${width}, height: ${height} });\n  void outputs;\n  // Your assertions.`);
 
-  for (const style of ['runtime', 'readable'] as const) {
+  for (const style of ['runtime', 'runtime-single', 'readable'] as const) {
     it(`${style}: the scaffold passes with no input set, on a fresh alphanumeric value, in the recorded viewport`, () => {
       write(style, withViewportCheck(1111, 777));
       const r = playwright({});
@@ -115,7 +126,7 @@ d('the flow fixture under plain Playwright', () => {
       const made = tickets();
       expect(made).toHaveLength(1);
       expect(made[0]).toMatch(/^ci[a-z0-9]{10,}$/);
-      if (style === 'runtime') expect(r.json).toContain('"name": "sitelooper-drift"');
+      if (style !== 'readable') expect(r.json).toContain('"name": "sitelooper-drift"');
     }, 300_000);
 
     it(`${style}: an input set in the environment is used; one of only whitespace fails validation`, () => {

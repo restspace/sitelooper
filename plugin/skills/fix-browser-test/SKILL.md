@@ -109,3 +109,5 @@ PR, include the `.flow.ts` diff and use the change list to explain it.
 - `repair <flow>` always writes a proposal and changes nothing else; without `--propose` it goes to
   `<name>.repair.json` beside the flow file. `--out`, `--dry-run` and `--no-check-spec` were
   removed and exit 5.
+
+<!-- fragment:exit-codes -->Exit codes: `0` success; `1` agent or recording failure (an instruction failed or was blocked); `2` unavailable (missing browser, model key, Playwright, network or setup); `3` replay did not converge; `4` compiled spec or readiness failed; `5` invalid usage (unknown or missing argument or flag, bad value, invalid config).<!-- /fragment:exit-codes -->
