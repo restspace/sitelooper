@@ -9,6 +9,7 @@ import { fingerprintPage } from '../daemon/fingerprint.js';
 import { candidatesFor, renderCandidates, type ReplayResult } from '../skills/replay.js';
 import { componentsOnPage, renderComponents } from '../skills/components.js';
 import { originOf } from '../skills/store.js';
+import { declaredOutputsLine, missingDeclared, missingDeclaredSummary } from '../shared/declared-outputs.js';
 import { siteModel } from '../skills/sitemap.js';
 import { buildSystemPrompt } from './prompt.js';
 import { admitsIncompletion, artefactKeys, backfillReadValues, flattenComposedValues, flattenContainedComposite, flattenProvenComposite, mergeReportValues, namingAskMessage, positionDatumKeys, promoteLabelledReads, publishProseIdentifiers, unnamedReadValues, validateReport, type Report } from './report.js';
@@ -170,6 +171,13 @@ export interface LoopOptions {
    * instruction (execution/assert.ts statedIn).
    */
   assert?: true;
+  /**
+   * Declared outputs (`sitelooper do --output <key>`): the detail keys the
+   * report must carry, exactly. The model is told them, a success report
+   * missing one is held once, and one still missing is filed as a failure
+   * naming the key (shared/declared-outputs.ts).
+   */
+  declaredOutputs?: string[];
 }
 
 /**
@@ -493,7 +501,24 @@ export async function runInstruction(
    * more than anything a hold can win. The retry is accepted whatever it
    * says — so is the first report, if the model simply repeats it.
    */
+  const declared = opts.assert ? [] : (opts.declaredOutputs ?? []);
   const holds: ReportHold[] = [
+    {
+      // Declared outputs (`do --output`): a success that leaves one out is
+      // asked once to report it under exactly that key.
+      name: 'declared',
+      check: (report) => {
+        if (!declared.length || report.status !== 'success') return null;
+        const missing = missingDeclared(declared, report.evidence?.values);
+        if (!missing.length) return null;
+        heldValues = report.evidence?.values;
+        return {
+          message: `report held: the caller declared the output key${missing.length === 1 ? '' : 's'} ${missing.join(', ')}, and evidence.values does not carry ${missing.length === 1 ? 'it' : 'them'}. Read the value${missing.length === 1 ? '' : 's'} from the page if you have not, then call report again with evidence.values containing exactly ${missing.map((k) => JSON.stringify(k)).join(', ')} (and the other values you reported). If a value cannot be found, report failure and say why.`,
+          transcript: `report held: declared output(s) missing: ${missing.join(', ')}`,
+          progress: `holding success report: declared output(s) missing: ${missing.join(', ')}`,
+        };
+      },
+    },
     {
       // Assert mode: a success that rests on no wait_for is a verdict nothing
       // can re-check — the model looked (a read, a snapshot) and said yes.
@@ -677,7 +702,7 @@ export async function runInstruction(
     role: 'user',
     // Assert mode offers no run_skill (tools.ts ASSERT_TOOLS), so the [skills]
     // list would name procedures the model cannot call.
-    content: [instruction, location, site, opts.assert ? '' : offered.text].filter(Boolean).join('\n\n'),
+    content: [instruction, declared.length ? declaredOutputsLine(declared) : '', location, site, opts.assert ? '' : offered.text].filter(Boolean).join('\n\n'),
   });
   // Script recording (opt-in) groups this instruction's actions under one
   // test.step, so a generated spec reads as the plan that produced it.
@@ -691,6 +716,7 @@ export async function runInstruction(
     // The group's waits are assertions (RecordedInstruction.assert): what
     // compile reads to build an assert skill, and export an assert step.
     ...(opts.assert ? { assert: true as const } : {}),
+    ...(declared.length ? { declaredOutputs: [...declared] } : {}),
   });
 
   const system: ChatMessage = { role: 'system', content: buildSystemPrompt(state, { assert: opts.assert }) };
@@ -723,6 +749,9 @@ export async function runInstruction(
       for (const k of keys) delete values[k];
       if (keys.length) opts.onProgress?.(`[report] dropped ${keys.length} value(s) naming sitelooper's own artefacts (a screenshot or a skill id), not the page: ${keys.join(', ')}`);
     };
+    // Declared keys as the model reported them: the value passes below may
+    // split or rename a key, and a declared key is the caller's, not theirs.
+    const declaredAsReported = Object.fromEntries(declared.flatMap((k) => (report.evidence?.values?.[k] !== undefined ? [[k, report.evidence.values[k]]] : [])));
     dropArtefacts();
     // Deterministic evidence backfill: a read value the model cited in prose
     // but left out of evidence.values would drop the read at compile time and
@@ -776,6 +805,16 @@ export async function runInstruction(
       if (unpinned.length) opts.onProgress?.(`[report] published ${unpinned.length} prose-cited identifier(s) no single element shows (a replay re-reads them through recovery): ${unpinned.join(', ')}`);
     }
     dropArtefacts();
+    if (declared.length && report.status === 'success') {
+      const values = (report.evidence ??= {}).values ?? {};
+      for (const [k, v] of Object.entries(declaredAsReported)) if (values[k] === undefined) values[k] = v;
+      report.evidence.values = values;
+      const missing = missingDeclared(declared, values);
+      if (missing.length) {
+        opts.onProgress?.(`[report] declared output(s) not reported: ${missing.join(', ')}; filed as a failure`);
+        report = { ...report, status: 'failure', summary: missingDeclaredSummary(missing, report.summary) };
+      }
+    }
     // This line is what survives once the instruction's tool results are
     // elided at the next boundary, so the facts the caller asked for ride
     // along with the prose — otherwise a value read in step 3 would be gone
@@ -1415,7 +1454,7 @@ export async function runInstruction(
             }
             heldValues = keep;
           }
-          if (heldValues && (holdsAsked.has('naming') || holdsAsked.has('sourcing'))) {
+          if (heldValues && (holdsAsked.has('naming') || holdsAsked.has('sourcing') || holdsAsked.has('declared'))) {
             // The retry asked for the report "unchanged except…"; models drop
             // things anyway — sometimes the whole evidence block. Keep every
             // value either report named — see mergeReportValues for the

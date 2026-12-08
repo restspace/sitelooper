@@ -122,6 +122,12 @@ export interface FlowStep {
   params?: Record<string, string>;
   /** Report values this step produced, named, so later steps can reference them. */
   outputs: string[];
+  /**
+   * The output keys the caller declared for this step (`sitelooper do
+   * --output <key>`): stable names a compiled spec types unprefixed
+   * (spec/emit.ts), which no relabel pass renames. Absent when none were.
+   */
+  declaredOutputs?: string[];
   /** Values observed at record time, kept for reference and as soft assertions. */
   recorded: Record<string, string>;
   /**
@@ -655,6 +661,7 @@ export function buildFlow(
       ...(g.report?.skill ? { skill: g.report.skill } : {}),
       ...(params ? { params } : {}),
       outputs,
+      ...(!asserting && g.instruction.declaredOutputs?.length ? { declaredOutputs: [...g.instruction.declaredOutputs] } : {}),
       recorded: asserting ? {} : (g.report?.values ?? {}),
       ...(g.adopted ? { adopted: true } : {}),
       ...(asserting ? { kind: 'assert' as const } : {}),
@@ -3279,7 +3286,7 @@ export function liveReadsForRecovery(
  * tier A with 0 turns and every one listed real data (untaxed_amount, total …)
  * as `unreported`: the flow promised values nothing would ever read.
  *
- * Kept: an output any step references (dropping it would leave a dangling
+ * Kept: a declared output (FlowStep.declaredOutputs), an output any step references (dropping it would leave a dangling
  * reference; lintFlowRefs already names it for re-recording), url parts, JSON
  * paths' bodies that are referenced, narration (not held), and every output of
  * an adopted or unpinned step, which replays through the model. The recorded
@@ -3302,7 +3309,10 @@ export function pruneUnsourcedOutputs(
     if (!step.skill || step.adopted) return step;
     const pubs = publishes(step.skill);
     if (pubs === null) return step;
-    const gone = step.outputs.filter((o) => heldOutput(step, o) && !o.includes('#') && !pubs.includes(o) && !referenced.has(`${step.id}.${o}`));
+    // A declared output (`do --output`) is the caller's stable name: never pruned, even when no
+    // replay can publish it (the compiled spec then reports it missing rather than not typing it).
+    const declared = new Set(step.declaredOutputs ?? []);
+    const gone = step.outputs.filter((o) => !declared.has(o) && heldOutput(step, o) && !o.includes('#') && !pubs.includes(o) && !referenced.has(`${step.id}.${o}`));
     if (!gone.length) return step;
     dropped.push({ stepId: step.id, outputs: gone });
     return { ...step, outputs: step.outputs.filter((o) => !gone.includes(o)) };

@@ -186,7 +186,7 @@ describe('the emitted artifact', () => {
 
   it('notes a probe on the saving step and runs the probes after the last step', () => {
     const { source } = emitFlowFile(flowAt(ORIGIN), { tier: 'plain' });
-    expect(source).toContain(`noteProbe(run, '01-create', page, p, '${ORIGIN}/items/{{v1}}', ['- heading "{{v1}}"'], 2);`);
+    expect(source).toContain(`noteProbe(run, '01-create', page, p, (RUN_ORIGIN + '/items/{{v1}}'), ['- heading "{{v1}}"'], 2);`);
     expect(source).toContain('async function runProbes(');
     expect(source).toContain("process.env.SITELOOPER_NO_PROBES === '1'");
     const probesAt = source.indexOf('await runProbes(page, run)');

@@ -412,6 +412,8 @@ export interface RecordedInstruction {
   resume?: true;
   /** The instruction was issued with `sitelooper assert`: its waits are assertions (execution/assert.ts). */
   assert?: true;
+  /** `sitelooper do --output <key>`: the output keys the caller declared; the flow step records them (FlowStep.declaredOutputs). */
+  declaredOutputs?: string[];
   /** Running entry number and write time (stage 0 evidence). Absent on older stores. */
   seq?: number;
   t?: number;
@@ -716,7 +718,7 @@ export class ScriptRecorder {
    */
   beginInstruction(
     text: string,
-    context: { url?: string; fingerprint?: number[]; startText?: string; startDialect?: 2; startTextComplete?: boolean; resume?: true; assert?: true } = {},
+    context: { url?: string; fingerprint?: number[]; startText?: string; startDialect?: 2; startTextComplete?: boolean; resume?: true; assert?: true; declaredOutputs?: string[] } = {},
   ): void {
     // A fix-up never spans instructions: one the previous instruction left
     // open (it ended with no report) closes here, and an escalation's resume

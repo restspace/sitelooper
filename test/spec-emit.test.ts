@@ -213,11 +213,13 @@ describe('emitFlowFile layout', () => {
     expect(source).toContain('export type Outputs = Partial<Record<OutputKey, string>>;');
     expect(source).toContain("  async '01-do'(page: Page, p: { v1: string }, outputs: Outputs, run: FlowRun = createFlowRun()): Promise<void> {");
     expect(source).toContain('export async function runFlow(page: Page, vars: Vars, options: RunOptions = {}): Promise<Outputs> {');
-    expect(source).toContain("await page.goto(options.startUrl ?? 'http://app.test/', { waitUntil: 'load', timeout: GOTO_TIMEOUT_MS });");
+    expect(source).toContain("const startUrl = new URL(options.startUrl ?? '/', projectBaseUrl() ?? RECORDED_ORIGIN).href;");
+    expect(source).toContain('RUN_ORIGIN = new URL(startUrl).origin;');
+    expect(source).toContain("await page.goto(startUrl, { waitUntil: 'load', timeout: GOTO_TIMEOUT_MS });");
     // …and waits for the page to show content before the first segment judges
     // its start page, as the daemon's runFlow does (fwrd75: a hash-routed app
     // had not yet sent the visitor to #/login when the artifact read the url).
-    const start = source.indexOf("await page.goto(options.startUrl ?? 'http://app.test/'");
+    const start = source.indexOf("await page.goto(startUrl, { waitUntil: 'load'");
     const wait = source.indexOf('    await waitForContent(page).catch(() => {});');
     expect(wait).toBeGreaterThan(start);
     expect(wait).toBeLessThan(source.indexOf("await test.step('01-do"));
@@ -302,7 +304,7 @@ describe('step bodies', () => {
     // A goto resolves its target first: the shared retargetNavigation sends it
     // to the live value at a position this segment has shown volatile (fwgr41).
     const goto = one({ tool: 'goto', args: { url: 'http://app.test/x' }, locators: {} });
-    expect(goto).toContain("nav1 = navigationTarget('http://app.test/x', page, volatile1, '01-do s_test1/1');");
+    expect(goto).toContain("nav1 = navigationTarget((RUN_ORIGIN + '/x'), page, volatile1, '01-do s_test1/1');");
     expect(goto).toContain("await page.goto(nav1.url, { waitUntil: 'load', timeout: GOTO_TIMEOUT_MS });");
   });
 
@@ -331,7 +333,7 @@ describe('step bodies', () => {
     const submit: SkillStep = { ...click, expect: { urlPattern: 'http://app.test/home' } };
     const guarded = emit(specOf([fill, submit], { segments: [segment([fill, submit])] }));
     expect(guarded).toContain('let urlFailed2 = false;');
-    expect(guarded).toMatch(/try \{ await urlEffect\(page, 'http:\/\/app\.test\/home'.*\} catch \(err\) \{ urlFailed2 = true; throw err; \}/);
+    expect(guarded).toMatch(/try \{ await urlEffect\(page, \(RUN_ORIGIN \+ '\/home'\).*\} catch \(err\) \{ urlFailed2 = true; throw err; \}/);
     expect(guarded).toContain('if (attempt > 0 || !urlFailed2 || !(await standingFillsLost(page, filled1))) throw err;');
     expect(guarded).toContain('rearmStandingFills(filled1);');
     // ...and never a step with no url gate, nor one that is not a submit
@@ -733,7 +735,7 @@ describe('expectations', () => {
    */
   it("asks the page-change gate the shared leftByLink with the link the click reported, as replay does (fwen1-luna 02-find)", () => {
     const whole = withExpect({ urlPattern: 'http://app.test/items', addedContains: ['- button "1 Filter Applied"'], lineDialect: 2 });
-    expect(bodiesOf(whole)).toContain("leftByLink: leftByLink('http://app.test/items', page.url(), p, obs1?.link())");
+    expect(bodiesOf(whole)).toContain("leftByLink: leftByLink((RUN_ORIGIN + '/items'), page.url(), p, obs1?.link())");
     expect(whole).toContain('function leftByLink(');
     // no url expectation, or not a click: nothing to have landed
     expect(bodiesOf(withExpect({ addedContains: ['- button "x"'] }))).not.toContain('leftByLink');
@@ -742,14 +744,14 @@ describe('expectations', () => {
 
   it('checks a recorded url through the shared urlEffect verdict, whatever the pattern shape', () => {
     const path = withExpect({ urlPattern: 'http://app.test/items/:id' });
-    expect(path).toContain("await urlEffect(page, 'http://app.test/items/:id', p, '01-do s_test1/1', volatile1, obs1?.link());");
+    expect(path).toContain("await urlEffect(page, (RUN_ORIGIN + '/items/:id'), p, '01-do s_test1/1', volatile1, obs1?.link());");
     expect(path).not.toContain('toHaveURL(');
     expect(path).not.toContain('new RegExp(`^http');
     expect(path).toContain('// Shared execution source: gates.ts. Regenerate to update.');
     expect(path).toContain('function urlEffectVerdict(');
     // the slot stays a marker in the emitted call; `p` fills it at run time, as replay does
     const slotted = withExpect({ urlPattern: 'http://app.test/items/{{v1}}' });
-    expect(slotted).toContain("await urlEffect(page, 'http://app.test/items/{{v1}}', p, '01-do s_test1/1', volatile1, obs1?.link());");
+    expect(slotted).toContain("await urlEffect(page, (RUN_ORIGIN + '/items/{{v1}}'), p, '01-do s_test1/1', volatile1, obs1?.link());");
     expect(slotted).toMatch(/async '01-do'\(page: Page, p: \{[^}]*\bv1: string/);
     // the adapter: a strict match is waited for on the navigation itself, then
     // the verdict is asked ONCE of wherever the browser is; a warning is logged,
@@ -795,7 +797,7 @@ describe('expectations', () => {
     const out = withExpect({ urlPattern: 'http://app.test/web#action=:id&cids=1&menu_id={{v1}}' });
     // The artifact calls the daemon's own urlMatches on the recorded pattern,
     // markers intact, and fills the slots from `p` exactly as replay fills them.
-    expect(out).toContain("await urlEffect(page, 'http://app.test/web#action=:id&cids=1&menu_id={{v1}}', p, '01-do s_test1/1', volatile1, obs1?.link());");
+    expect(out).toContain("await urlEffect(page, (RUN_ORIGIN + '/web#action=:id&cids=1&menu_id={{v1}}'), p, '01-do s_test1/1', volatile1, obs1?.link());");
     expect(out).toContain('// Shared execution source: url.ts. Regenerate to update.');
     expect(out).toContain('function urlMatches(pattern: string, url: string, params: Record<string, string> = {}): boolean {');
     // the slot the pattern names is one the step's `p` carries
@@ -805,7 +807,7 @@ describe('expectations', () => {
     expect(out).not.toContain('hashState(');
     // a hash ROUTE takes the very same form — there is no regex to fall back to
     const route = withExpect({ urlPattern: 'http://app.test/a#/detail/:id' });
-    expect(route).toContain("await urlEffect(page, 'http://app.test/a#/detail/:id', p, '01-do s_test1/1', volatile1, obs1?.link());");
+    expect(route).toContain("await urlEffect(page, (RUN_ORIGIN + '/a#/detail/:id'), p, '01-do s_test1/1', volatile1, obs1?.link());");
     expect(route).not.toContain('toHaveURL(');
     expect(syntaxErrors(out)).toEqual([]);
   });
@@ -1111,9 +1113,9 @@ describe('expectations', () => {
     const source = emit(specOf([at('http://app.test/a'), at('http://app.test/a'), at('http://app.test/b')]));
     const asserted = source.split('\n').filter((l) => l.includes('await urlEffect(page, '));
     expect(asserted.length).toBe(3);
-    expect(asserted[0]).toContain("'http://app.test/a', p, '01-do s_test1/1'");
-    expect(asserted[1]).toContain("'http://app.test/a', p, '01-do s_test1/2'");
-    expect(asserted[2]).toContain("'http://app.test/b', p, '01-do s_test1/3'");
+    expect(asserted[0]).toContain("(RUN_ORIGIN + '/a'), p, '01-do s_test1/1'");
+    expect(asserted[1]).toContain("(RUN_ORIGIN + '/a'), p, '01-do s_test1/2'");
+    expect(asserted[2]).toContain("(RUN_ORIGIN + '/b'), p, '01-do s_test1/3'");
     // each check belongs to its own step, and runs in that step's verify phase
     const lines = trimmedLines(source);
     const steps = [1, 2, 3].map((n) => lines.indexOf(`// @step 01-do s_test1/${n}`));
@@ -1213,10 +1215,10 @@ describe('preconditions, minting and loops', () => {
     // and the exhausted poll ends in the shared verdict read off the POST-WAIT
     // url rather than a bare throw — replay's own loop, step for step.
     expect(bound).toContain('let seen = await confirmPresence(page, [`${p.v1}`], 2, { whole: true });');
-    expect(bound).toContain("if (!urlRecordParts('http://app.test/x', page.url(), p)) {");
+    expect(bound).toContain("if (!urlRecordParts((RUN_ORIGIN + '/x'), page.url(), p)) {");
     expect(bound).toContain('const deadline = Date.now() + IDENTITY_WAIT_MS;');
     expect(bound).toContain('await new Promise((r) => setTimeout(r, Math.max(1, Math.min(IDENTITY_POLL_MS, deadline - Date.now()))));');
-    expect(bound).toContain("const verdict = await identityMarkerVerdictWithFacts(siteFactsAt(page.url()), 'http://app.test/x', page.url(), p, `${p.v1}`, { presence: seen.presence, lines: async () => (await captureLines(page, 2).catch(() => null))?.lines ?? null, title: () => page.title() });");
+    expect(bound).toContain("const verdict = await identityMarkerVerdictWithFacts(siteFactsAt(page.url()), (RUN_ORIGIN + '/x'), page.url(), p, `${p.v1}`, { presence: seen.presence, lines: async () => (await captureLines(page, 2).catch(() => null))?.lines ?? null, title: () => page.title() });");
     expect(bound).toContain("if (!verdict.pass) throw new Error('01-do s_test1: identity: {{v1}} is not confirmed on this page');");
     expect(bound).not.toContain('await expect.poll(async () => (await confirmPresence(');
     expect(bound).toContain('async function confirmPresence(page: Page, lines: string[], d: LineDialect, opts: LineShowsOptions = {}): Promise<{ presence: Presence; why?: string }> {');
@@ -1267,7 +1269,7 @@ describe('preconditions, minting and loops', () => {
     expect(poll).toBeGreaterThan(-1);
     expect(poll).toBeGreaterThan(source.indexOf("await page.goto('http://app.test/items/42', { waitUntil: 'load', timeout: GOTO_TIMEOUT_MS });"));
     expect(poll).toBeLessThan(source.indexOf("locator('#b')"));
-    expect(source).toContain("if (landedOnRecordedPage('http://app.test/items/:id', page.url())) {");
+    expect(source).toContain("if (landedOnRecordedPage((RUN_ORIGIN + '/items/:id'), page.url())) {");
     expect(source).toContain('function landedOnRecordedPage(');
     expect(source).not.toContain('await preconditionGate(');
     expect(syntaxErrors(source)).toEqual([]);
@@ -1331,10 +1333,10 @@ describe('preconditions, minting and loops', () => {
     expect(out).toContain('// recorded on a page matching http://app.test/items');
     // AWAITED, and the helper is async: a gate whose call could be left
     // un-awaited is one that can silently become a no-op the day it grows a wait.
-    expect(out).toContain("await preconditionGate('http://app.test/items', page.url(), p, '01-do s_test1', null);");
+    expect(out).toContain("await preconditionGate((RUN_ORIGIN + '/items'), page.url(), p, '01-do s_test1', null);");
     expect(out).not.toMatch(/^\s*preconditionGate\(/m);
     expect(out).toContain("async function preconditionGate(pattern: string, url: string, p: Record<string, string>, where: string, similarity: number | null | 'unmeasured', mints: { at: string; step: number }[] = []): Promise<void> {");
-    expect(out.indexOf("await preconditionGate('http://app.test/items', page.url()")).toBeLessThan(out.indexOf('// @step 01-do s_test1/1'));
+    expect(out.indexOf("await preconditionGate((RUN_ORIGIN + '/items'), page.url()")).toBeLessThan(out.indexOf('// @step 01-do s_test1/1'));
     expect(out).toContain('function preconditionVerdict(');
     // the adapter passes what it knows about the fingerprint: null here (none recorded)
     expect(out).toContain('const verdict = preconditionVerdictWithFacts(siteFactsAt(url), pattern, url, p, similarity, mints);');
@@ -1364,7 +1366,7 @@ describe('preconditions, minting and loops', () => {
     await expect(preconditionGate('http://app.test/web#model=sale.order&view_type=form', 'http://app.test/web#model=sale.order&view_type=form&id=22', {}, 'x', null)).resolves.toBeUndefined();
     const minting: SkillStep = { tool: 'click', args: { target: '@e1' }, locators: { target: [{ kind: 'id', selector: '#save' }] }, mints: { at: 'q.id' } };
     const minted = emit(specOf([step, minting]));
-    expect(minted).toContain(`await preconditionGate('http://app.test/items', page.url(), p, '01-do s_test1', null, [{"at":"q.id","step":2}]);`);
+    expect(minted).toContain(`await preconditionGate((RUN_ORIGIN + '/items'), page.url(), p, '01-do s_test1', null, [{"at":"q.id","step":2}]);`);
     expect(syntaxErrors(minted)).toEqual([]);
 
     // a segment whose first step is a goto puts the browser on the recorded page itself
@@ -1398,8 +1400,8 @@ describe('preconditions, minting and loops', () => {
       const names = [...block[1].matchAll(/^(?:async )?function (\w+)/gm)].map((m) => m[1]);
       expect(names).toEqual(expect.arrayContaining(['preconditionGate', 'recordedFingerprint', 'fingerprintPage', 'cosine']));
       const call = trimmedLines(source).find((l) => l.startsWith('await preconditionGate('))!;
-      const run = new Function('DRIFT', 'console', 'FLOW', 'page', 'p', `${js}\nreturn (async () => { ${call} })();`);
-      return run([], { warn: () => {}, log: () => {} }, liftFlowFile(source).spec, page, {}) as Promise<void>;
+      const run = new Function('DRIFT', 'console', 'FLOW', 'page', 'p', 'RUN_ORIGIN', `${js}\nreturn (async () => { ${call} })();`);
+      return run([], { warn: () => {}, log: () => {} }, liftFlowFile(source).spec, page, {}, 'http://app.test') as Promise<void>;
     }
     const pageAt = (url: string, counts: number[] | 'throws') => ({
       url: () => url,
@@ -1412,7 +1414,7 @@ describe('preconditions, minting and loops', () => {
     it('measures the live page with the embedded fingerprintPage and passes the cosine, and says nothing', () => {
       const { source, warnings, diagnostics } = emitFlowFile(fingerprinted(), { tier: 'plain' });
       expect(source).toContain(
-        "await preconditionGate('http://app.test/items/7', page.url(), p, '01-do s_test1', cosine(recordedFingerprint('01-do', 's_test1'), (await fingerprintPage(page)) ?? undefined));",
+        "await preconditionGate((RUN_ORIGIN + '/items/7'), page.url(), p, '01-do s_test1', cosine(recordedFingerprint('01-do', 's_test1'), (await fingerprintPage(page)) ?? undefined));",
       );
       expect(source).toContain('function recordedFingerprint(stepId: string, segmentId: string): number[] {');
       expect(source.split(MODULE).length).toBe(2);
@@ -1478,7 +1480,7 @@ describe('preconditions, minting and loops', () => {
 
     it('keeps null, and embeds no fingerprint module, where the recording kept no fingerprint', () => {
       const source = emit(specOf([step]));
-      expect(source).toContain("await preconditionGate('http://app.test/items', page.url(), p, '01-do s_test1', null);");
+      expect(source).toContain("await preconditionGate((RUN_ORIGIN + '/items'), page.url(), p, '01-do s_test1', null);");
       expect(source).not.toContain(MODULE);
       expect(source).not.toContain('recordedFingerprint(');
       expect(emitFlowFile(specOf([step]), { tier: 'plain' }).warnings).toEqual([]);
@@ -1491,7 +1493,7 @@ describe('preconditions, minting and loops', () => {
       expect(warnings).toEqual([line]);
       expect(diagnostics).toEqual([expect.objectContaining({ code: 'unmeasured-precondition', step: '01-do', severity: 'warning', line })]);
       expect(source).toContain('// NOTE: the recording fingerprinted this page, but this file predates carried fingerprints, so a soft url match is refused here (only a strict match passes) where replay would decide it by fingerprint. Recompile to carry the fingerprint.');
-      expect(source).toContain("await preconditionGate('http://app.test/items', page.url(), p, '01-do s_test1', 'unmeasured');");
+      expect(source).toContain("await preconditionGate((RUN_ORIGIN + '/items'), page.url(), p, '01-do s_test1', 'unmeasured');");
       expect(source).not.toContain(MODULE);
       // a self-navigating segment is never asked, so nothing is said
       const goto: SkillStep = { tool: 'goto', args: { url: 'http://app.test/items' }, locators: {} };
@@ -1736,7 +1738,7 @@ describe('flow-level wiring', () => {
     const out = emit({ version: 1, name: 'demo', origin: 'http://app.test', startUrl: 'http://app.test/', vars: [], steps: [producer, consumer] });
     // the producing step's body publishes it; the consuming call site reads it
     expect(out).toContain("outputs['02-create.url.p1'] = (await urlPartWhen(page, 'p1')) ?? '';");
-    expect(out).toContain("v1: `http://app.test/d/${need(outputs, '02-create.url.p1', '03-add')}/notes`");
+    expect(out).toContain("v1: `${RUN_ORIGIN}/d/${need(outputs, '02-create.url.p1', '03-add')}/notes`");
     // and only what something reads: an output nobody consumes is noise
     expect(out).not.toContain("outputs['03-add.url");
     expect(out).not.toContain("outputs['02-create.url']");
@@ -1772,7 +1774,7 @@ describe('flow-level wiring', () => {
     it('takes a used slot through need(), naming the ref and the consuming step', () => {
       const source = emit(spec([1]));
       expect(source).toContain("v1: need(outputs, '02-b.title', '01-do')");
-      expect(source).toContain('function need(outputs: Outputs, ref: string, by: string): string {');
+      expect(source).toContain('function need(outputs: Record<string, string | undefined>, ref: string, by: string): string {');
       expect(syntaxErrors(source)).toEqual([]);
     });
 
@@ -1846,7 +1848,7 @@ describe('flow-level wiring', () => {
     it('takes a safe recorded label through needShown, with the recorded value inlined', () => {
       const source = emit(spec('Mark Ready'));
       expect(source).toContain("v1: await needShown(page, outputs, '02-b.button', '01-do', 'Mark Ready', Object.values(vars))");
-      expect(source).toContain('function need(outputs: Outputs, ref: string, by: string): string {');
+      expect(source).toContain('function need(outputs: Record<string, string | undefined>, ref: string, by: string): string {');
       expect(source).toContain('async function recordedValueShown(');
       expect(syntaxErrors(source)).toEqual([]);
     });
@@ -2062,7 +2064,7 @@ describe('the fwat2 store, every skill as a one-step flow', () => {
     // daemon's own step and not a locator guard)
     expect(source.slice(source.indexOf('export const steps = {'))).not.toContain('.filter({ hasText');
     expect(source).toContain("page.once('dialog', (dialog) => dialog.accept());");
-    expect(source).toContain("await urlEffect(page, 'http://localhost:5173/project-manager");
+    expect(source).toContain("await urlEffect(page, (RUN_ORIGIN + '/project-manager");
     expect(source).toContain("v1: vars.runid");
   });
 });
@@ -3072,7 +3074,7 @@ describe('emitFlowFile: the already-satisfied guard', () => {
       // ...and the strict delta rule (execution/delta.ts rule 3): the goal
       // must name a `known` slot or the run id. v1/v3 are known here; the
       // literal "Cancelled" names neither, so at run time this step replays.
-      "if (markersBound(['{{v1}}', '{{v3}}', 'Cancelled'], p) && urlMatches('http://app.test/odoo/sales/21', page.url(), p) && goalNamesRunValue(['Cancelled'], p, [\"v1\",\"v3\"], runIdsOf(p, {})) && await satisfied(page, [`${p.v1}`, `${p.v3}`], ['Cancelled'])) {",
+      "if (markersBound(['{{v1}}', '{{v3}}', 'Cancelled'], p) && urlMatches((RUN_ORIGIN + '/odoo/sales/21'), page.url(), p) && goalNamesRunValue(['Cancelled'], p, [\"v1\",\"v3\"], runIdsOf(p, {})) && await satisfied(page, [`${p.v1}`, `${p.v3}`], ['Cancelled'])) {",
       "console.log('[sitelooper satisfied] 08-open — page shows \"Cancelled\"; nothing to do');",
       // The template stands in for the read-backs through the shared rule, on
       // the page just judged: recorded text publishes only where it shows (fwrd86).

@@ -62,8 +62,11 @@ use the current session without --session.`,
     body: `Options:
   --instruction-file <file> | --stdin   multiline input without shell quoting
   --output <key>                        declare a stable output name (repeatable; or --output a,b);
-      the agent reports that value under exactly that key and the step fails when it is missing.
-      Keys match [a-z][a-z0-9_]* and are unique within a session.
+      the agent reports that value under exactly that key, is asked once if the report leaves it
+      out, and the do fails (status failure, naming the key) when it is still missing. Keys match
+      [a-z][a-z0-9_]*, must not name a credential (password, token, secret, ...), and are unique
+      within a session; anything else exits 5. The compiled spec's Outputs type carries the
+      declared keys unprefixed and every other value under \`observed\`.
   --max-turns N  --timeout S  --turn-timeout S  --json  --progress  --verbose
   --provider <name> --model <id> --fallback-model <id> --no-escalate
 

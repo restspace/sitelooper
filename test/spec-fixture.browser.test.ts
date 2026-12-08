@@ -141,6 +141,29 @@ d('the flow fixture under plain Playwright', () => {
     }, 300_000);
   }
 
+  for (const style of ['runtime', 'readable'] as const) {
+    it(`${style}: with declared outputs, flow.run() returns them by name, the rest under observed, credentials scrubbed`, () => {
+      const read = (label: string, selector: string) => ({ tool: 'read', args: { what: 'text', target: selector }, label, locators: { target: [{ kind: 'css', selector }] } });
+      const spec = flow();
+      spec.steps[0].outputs = ['heading', 'title', 'api_key'];
+      spec.steps[0].declaredOutputs = ['heading'];
+      spec.steps[0].segments[0].steps.push(read('heading', 'h1') as never, read('title', 'li a') as never, read('api_key', 'h1') as never);
+      const flowFile = path.join(dir, 'tickets.flow.ts');
+      if (style === 'runtime') writeFlowSet(flowFile, emitFlowFile(spec, { tier: 'plain' }).files);
+      else fs.writeFileSync(flowFile, emitReadableFlowFile(spec, { compilerVersion: 'test', bundleRelPath: null }).source);
+      fs.writeFileSync(path.join(dir, 'tickets.spec.ts'), emitSpecFile(spec).replace('  // Your assertions.', [
+        "  expect(outputs.heading).toBe('Tickets');",
+        "  expect(outputs.observed['01-create.title']).toBe('T-out');",
+        "  expect(Object.keys(outputs.observed).some((k) => k.endsWith('api_key'))).toBe(false);",
+        ...(style === 'runtime' ? ['  expect(Array.isArray(flow.drift) && Array.isArray(flow.warnings) && Array.isArray(flow.echoed)).toBe(true);'] : []),
+        '  // Your assertions.',
+      ].join('\n')));
+      const r = playwright({ NAME: 'T-out' });
+      expect(r.status, r.output).toBe(0);
+      expect(tickets()).toEqual(['T-out']);
+    }, 300_000);
+  }
+
   it('a test.use in the spec overrides the recorded viewport', () => {
     write('runtime', withViewportCheck(900, 650, 'test.use({ viewport: { width: 900, height: 650 } });'));
     const r = playwright({});
