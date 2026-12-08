@@ -14,8 +14,8 @@ against fresh state. The spec it leaves needs only Playwright: no sitelooper, no
 
 Run these before anything else, and stop to tell the user what is missing:
 
-1. `sitelooper --version`. If the command is not found or prints a version below 0.8.1, ask the
-   user before installing: `npm install -g sitelooper@0.8.1` (Node 20 or later).
+1. `sitelooper --version`. If the command is not found or prints a version below 0.9.0, ask the
+   user before installing: `npm install -g sitelooper@0.9.0` (Node 20 or later).
 2. `sitelooper doctor`. It prints the provider, models and browser it will use and why. If it says
    no API key is set, ask the user to set one in their own shell (for example
    `export OPENROUTER_API_KEY=...`) and restart the session. **Never ask the user to paste a key
@@ -36,17 +36,13 @@ Split the journey into **one logical, verifiable outcome per step**, each ending
 
 Rules that decide whether the recording compiles well:
 
-- **Credentials as markers, in single quotes.** Write `{{env:NAME}}` (or `{{totp:NAME}}` for a
-  one-time code) exactly, inside SINGLE quotes in the shell, and have the user export the values.
-  Never `$NAME`: the shell would expand it and the secret would reach the recording.
+- <!-- fragment:credentials -->**Credentials as markers, in single quotes.** Write `{{env:NAME}}` (or `{{totp:NAME}}` for a one-time code) exactly, inside SINGLE quotes in the shell, and export the values before the session starts. Never `$NAME`: the shell would expand it inside double quotes and the secret itself would be recorded.<!-- /fragment:credentials -->
 - **Values in the instruction text.** A name, amount or date written in the instruction becomes a
   parameter. Declare the value that must differ between runs with `var runid=demo`; every `demo` in
-  later instructions becomes a `{{runid}}` slot, so each test run creates fresh records. Write the
-  run id as its own word or segment (`Speaker demo`, `ops-demo@example.com`); inside a word
-  (`speakerdemo`) it is not recognised. Never leave fields for the agent to fill with test data it
+  later instructions becomes a `{{runid}}` slot, so each test run creates fresh records. 
+  <!-- fragment:runid -->Write the run id as its own word or segment (`Speaker r1`, `test.r1@example.com`, `test-speaker-r1`), never glued inside a word (`testspeakerr1`): inside a word it is not recognised and stays the first run's value.<!-- /fragment:runid --> Never leave fields for the agent to fill with test data it
   makes up: a value the instruction did not state is recorded as a fixed literal.
-- **One outcome per `do`.** Don't pack unrelated checks into one instruction. Put navigation on
-  `open`, which needs no model.
+- **One outcome per `do`.** <!-- fragment:one-outcome -->Record one logical, verifiable outcome per `do`; do not pack unrelated checks into one instruction. Put deterministic sub-actions (navigation, screenshots, spot-checks) on `open`, `peek` and `screenshot`, which need no model.<!-- /fragment:one-outcome -->
 - **Assertions you want enforced** go in `assert` with the expected value written in the sentence:
   `assert "the ticket list shows 'demo Bench' with status Open"`. A recorded assert can't be skipped
   and has no recovery: it fails the test when it does not hold.
@@ -55,14 +51,20 @@ Rules that decide whether the recording compiles well:
 
 ```sh
 sitelooper init        # once per project: writes sitelooper.config.json
-sitelooper --session t1 --learn open http://localhost:3000
-sitelooper --session t1 var runid=demo
-sitelooper --session t1 do 'Sign in as {{env:TEST_USER}} using {{env:TEST_PASSWORD}} and verify the dashboard opens'
-sitelooper --session t1 do "Create a ticket titled 'demo Bench'; verify it appears in the list and report its id"
-sitelooper --session t1 assert "the ticket list shows 'demo Bench' with status Open"
-sitelooper --session t1 stop --save-flow ticket
-sitelooper flow export ticket --out .sitelooper/procedures.json
+sitelooper record ticket http://localhost:3000
+sitelooper var runid=demo
+sitelooper do 'Sign in as {{env:TEST_USER}} using {{env:TEST_PASSWORD}} and verify the dashboard opens'
+sitelooper do "Create a ticket titled 'demo Bench'; verify it appears in the list and report its id" --output ticket_id
+sitelooper assert "the ticket list shows 'demo Bench' with status Open"
+sitelooper save
 ```
+
+`record` starts a learning session named after the flow and makes it current, so later commands need
+no `--session`. Use `--output <key>` on the `do` that reports a value the test or a later step needs:
+the agent must report it under exactly that key, the step fails if it does not, and the compiled
+test gets it as a typed output (`outputs.ticket_id`). `save` stops the session and saves the flow;
+in a project it also writes the bundle to `.sitelooper/flows/ticket.json`, so there is no separate
+export step. (`flow export ticket --out <file>` writes a bundle to a path you choose.)
 
 To see the saved flow replay before compiling it, run it in a fresh session with a new run id:
 `sitelooper --session t2 run ticket --var runid=demo2` (add `--record` for a video, written on
@@ -78,21 +80,25 @@ cleaner if you get it right now.
 
 `build` needs fresh state before each run. Ask the user which applies:
 
-- A command that resets the app's data: `--reset-cmd "npm run reset:e2e"`, or `resetCommand` in
-  `sitelooper.config.json`. With it, `build` also converges: it re-records any step the compiler
+- A command that resets the app's data: `isolation: { "reset": "npm run reset:e2e" }` in
+  `sitelooper.config.json` (`init` fills it in when the project has a reset or seed script), or
+  `--reset-cmd "npm run reset:e2e"`. With it, `build` also converges: it re-records any step the compiler
   refuses or the spec fails on (up to 2 rounds; this calls the model for those steps only).
-- Playwright fixtures that already create fresh data: `--fixture-isolation`.
+- Playwright fixtures that already create fresh data: `isolation: "fixtures"` in the config, or
+  `--fixture-isolation`.
 
 ```sh
-sitelooper build ticket --var runid=test-{n} --reset-cmd "npm run reset:e2e"
-npx playwright test tests/sitelooper/ticket.spec.ts
+sitelooper build ticket --var runid=test-{n}
+npx playwright test
 ```
 
-`{n}` becomes the run number, so the three readiness runs use distinct values. Readiness means
+`npx playwright test` needs no run id: an input such as `runid` takes `RUNID` when set and a
+fresh value when not. The variables the `{{env:...}}` markers name must still be set. `{n}` becomes the run number, so the three readiness runs use distinct values. Readiness means
 three clean, retry-free runs with every step executed, no skip and no locator fallback deciding
-what a run acts on. Evidence goes to `<name>.readiness.json`.
+what a run acts on. Evidence goes to `<name>.readiness.json`. To re-run the gate later on an
+existing spec: `sitelooper verify tests/sitelooper/ticket.flow.ts --var runid=test-{n}`.
 
-- Exit `0`: ready. Exit `4`: the spec or readiness failed. Exit `3`: replay did not converge.
+- <!-- fragment:exit-codes -->Exit codes: `0` success; `1` agent or recording failure (an instruction failed or was blocked); `2` unavailable (missing browser, model key, Playwright, network or setup); `3` replay did not converge; `4` compiled spec or readiness failed; `5` invalid usage (unknown or missing argument or flag, bad value, invalid config).<!-- /fragment:exit-codes -->
 - A refusal prints a diagnostic with a code (for example `needs-rerecord`, `demoted-pin`,
   `omitted-work`, `cut-procedure`) and the exact command that fixes it. Run that command; don't
   hand-edit the generated `.flow.ts`.
@@ -109,11 +115,16 @@ changes but is large and not meant to be read. A recompile keeps the file's styl
 
 Tell the user what was produced and what to commit:
 
-- `tests/sitelooper/ticket.flow.ts`: generated. sitelooper refreshes it on every compile. A readable
-  one is still generated: change it by re-recording, not by editing it.
-- `tests/sitelooper/ticket.spec.ts`: theirs. Add business assertions and fixtures here; recompiling
-  never overwrites it.
-- `.sitelooper/procedures.json` and `sitelooper.config.json`: needed to recompile on another machine.
+- `tests/sitelooper/ticket.spec.ts`: theirs. It starts as five lines
+  (`import { test, expect } from './ticket.flow'`, then `test('ticket', async ({ flow }) => { const
+  outputs = await flow.run(); })`). Add business assertions on `outputs` and fixtures here;
+  recompiling never overwrites it.
+- `tests/sitelooper/ticket.flow.ts`: generated steps. sitelooper refreshes it on every compile. A
+  readable one is still generated: change it by re-recording, not by editing it.
+- `tests/sitelooper/ticket.flow.data.ts` and `tests/sitelooper/_sitelooper/runtime-<hash>.ts`:
+  generated recording data and the shared replay engine. Commit them; do not edit them.
+- `.sitelooper/flows/ticket.json` and `sitelooper.config.json`: needed to recompile on another
+  machine.
 - In CI the spec runs under plain `npx playwright test`. The environment needs the variables the
   `{{env:...}}` markers name (the spec checks them), not an LLM key.
 

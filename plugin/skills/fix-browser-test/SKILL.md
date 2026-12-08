@@ -12,10 +12,10 @@ result under plain Playwright before anything is applied.
 
 ## Setup check
 
-`sitelooper --version` (0.8.1 or later; ask before `npm install -g sitelooper@0.8.1`) and
+`sitelooper --version` (0.9.0 or later; ask before `npm install -g sitelooper@0.9.0`) and
 `sitelooper doctor`. Repair calls the model, so it needs the user's provider key in their own
 shell. Never ask for the key in the conversation or put it in a file or command line. The app must
-be running, ideally with a reset command (`--reset-cmd` or `resetCommand` in
+be running, ideally with a reset command (`--reset-cmd`, or `isolation.reset` in
 `sitelooper.config.json`) so each repair run starts from fresh state.
 
 ## Readable or runtime
@@ -27,7 +27,8 @@ names. For one of those:
 
 - There are no `[sitelooper drift]` lines; the test fails at the step that broke.
 - `sitelooper repair <name.flow.ts>` runs it once, re-records the failing step and recompiles it
-  readable, then checks it. `--propose`, `--dry-run` and `--out` are refused for readable files.
+  readable, then puts the file and its bundle back and writes a checked proposal of both
+  (`<name>.repair.json` beside the file, or `--propose <file>`); `repair apply <file>` writes them.
 - To pick the step yourself, re-record it. That writes the bundle and recompiles the file readable;
   show the user the diff of the regenerated file. `compile <bundle> --style readable` regenerates
   it again at any time.
@@ -52,13 +53,16 @@ In the Playwright report, look for:
 ## 2. Propose a repair
 
 ```sh
-sitelooper repair tests/sitelooper/ticket.flow.ts --propose ticket-repair.json \
-  --var runid=fix-{n} --reset-cmd "npm run reset:e2e"
+sitelooper repair tests/sitelooper/ticket.flow.ts --var runid=fix-{n} --reset-cmd "npm run reset:e2e"
 ```
 
-This does one live triage run, one convergence run (`--converge N` for more) and one plain
-Playwright check of the candidate, staged beside the original. The original flow and the user's
-spec are untouched. `{n}` becomes the run number so record-creating flows don't collide.
+`repair` always proposes. It writes `tests/sitelooper/ticket.repair.json` beside the flow file (or
+the path in `--propose <file>`) and prints `review it, then run: sitelooper repair apply <file>`.
+It does one live triage run, one convergence run (`--converge N` for more) and one plain
+Playwright check of the candidate, staged beside the original. The original flow, its data and
+engine files and the user's spec are untouched. `{n}` becomes the run number so record-creating
+flows don't collide. It works the same on readable files. If the spec already passes, nothing is
+proposed.
 
 ## 3. Review, then apply
 
@@ -66,11 +70,12 @@ Show the user the printed change list ("candidate promoted", "new locator", "cha
 "step re-pinned to variant ..."), explain each line, and apply only with their agreement:
 
 ```sh
-sitelooper repair apply ticket-repair.json
+sitelooper repair apply tests/sitelooper/ticket.repair.json
 ```
 
-`apply` writes exactly the candidate that was checked. It refuses if the source, candidate or user
-spec changed since the proposal, and it runs no browser.
+`apply` writes exactly the candidate that was checked (the flow file, its data file and the engine
+file when they changed). It refuses if the source, candidate or user spec changed since the
+proposal, and it runs no browser.
 
 ## 4. When repair refuses
 
@@ -93,10 +98,10 @@ spec changed since the proposal, and it runs no browser.
 ## 5. Confirm
 
 ```sh
-sitelooper check tests/sitelooper/ticket.flow.ts --ready --var runid=check-{n} --reset-cmd "npm run reset:e2e"
+sitelooper verify tests/sitelooper/ticket.flow.ts --var runid=check-{n} --reset-cmd "npm run reset:e2e"
 ```
 
-A proposal check is one compiled run; `--ready` repeats the three-run readiness gate. For a repair
+A proposal check is one compiled run; `verify` repeats the three-run readiness gate. For a repair
 PR, include the `.flow.ts` diff and use the change list to explain it.
 
 ## Notes
@@ -105,6 +110,8 @@ PR, include the `.flow.ts` diff and use the change list to explain it.
 - A step that logs `already satisfied` or `[sitelooper satisfied] ...` found its goal already on the
   page and did nothing. That keeps retries safe, but it does not prove the action ran, and it
   disqualifies readiness: reset the app or use fresh `--var` values and check again.
-- `repair <flow> --dry-run` previews without writing but still runs against the app. Direct
-  `repair <flow>` (no `--propose`) writes after convergence and checks the spec. Prefer
-  `--propose` when the user will review the result.
+- `repair <flow>` always writes a proposal and changes nothing else. `--out`, `--dry-run` and
+  `--no-check-spec` were removed and exit 5. An unapplied proposal at the default path is refused
+  (apply it or pass `--propose <other file>`).
+
+<!-- fragment:exit-codes -->Exit codes: `0` success; `1` agent or recording failure (an instruction failed or was blocked); `2` unavailable (missing browser, model key, Playwright, network or setup); `3` replay did not converge; `4` compiled spec or readiness failed; `5` invalid usage (unknown or missing argument or flag, bad value, invalid config).<!-- /fragment:exit-codes -->

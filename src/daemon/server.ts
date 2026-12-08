@@ -12,7 +12,7 @@ import type { Page } from 'playwright-core';
 import { MAX_STRAY_GESTURES_FOR_PIN, agentGesturesOutsideReplay, bindSkill, canAdoptPin, decideRepin, instructionEntry, learnFromInstruction, matchTemplate, pinCarriesFailedStep, pinEndsElsewhere, pinStartsElsewhere, pinStatus, publishedOutputs, reachedGateRefusal, replayReport, selectCandidates } from '../skills/learn.js';
 import { threadStepParams } from '../skills/rethread.js';
 import { buildFlow, consumedReportedOutputs, consumedUrlOutputs, ignorableRefs, jsonLeaves, lintFlowRefs, lintUnboundParams, lintUnpublishedOutputs, listFlows, liveReadsFor, liveReadsForRecovery, loadFlow, loadFlowFile, lookupOutput, mutatingIntent, noteOutputEvidence, pruneUnsourcedOutputs, recoveryRoute, remapParams, resolveInstruction, resolveStepParams, softResolveInstruction, saveFlow, staleInstructionIds, taskConstants, textMints, unbankedMutations, unreportedOutputs, urlOutputs, varyingValues, type RunSpecific, commentaryReport } from '../skills/flow.js';
-import { applyRelabelToEntries, applyRelabelToSkills, relabelCases, requestRelabelPlan, runValueKeyRenames } from '../skills/relabel.js';
+import { applyRelabelToEntries, applyRelabelToSkills, relabelCases, requestRelabelPlan, runValueKeyRenames, withoutDeclaredRenames } from '../skills/relabel.js';
 import { goalNamesRunValue, runIdsOf, runSlotsOf } from '../execution/delta.js';
 import { goalSatisfied, pastDetours, renderChainStop, structural, type ReplayResult } from '../skills/replay.js';
 import { detourSkippedNote } from '../execution/gates.js';
@@ -57,6 +57,7 @@ import { SiteFactStore } from '../skills/facts.js';
 import { writeShadow } from '../skills/shadow.js';
 import type { ValueShadowRow } from '../skills/facts-value.js';
 import { sourcingHoldOn } from '../agent/sourcing.js';
+import { SessionDeclarations, isUsageError, missingDeclared, missingDeclaredSummary } from '../shared/declared-outputs.js';
 
 interface DaemonOptions {
   session: string;
@@ -99,6 +100,13 @@ export class Daemon {
   private queue: Promise<unknown> = Promise.resolve();
   /** Aborts the instruction currently running, so `stop` can preempt it. */
   private inflight: AbortController | null = null;
+  /** Output keys an instruction of this session declared (`do --output`) and reported: never declared again. */
+  private declarations: SessionDeclarations | null = null;
+  private get declared(): SessionDeclarations {
+    return (this.declarations ??= new SessionDeclarations(this.opts.session));
+  }
+  /** The declared outputs of the `do` in flight, for the zero-model path (replayDirect). */
+  private declaredNow: string[] = [];
   /**
    * Everything THIS RUN made — caller vars, ids minted in a url, values a
    * step reported — each with a binding saying how a later run re-derives its
@@ -555,6 +563,9 @@ ${describeLeaks(leaks.slice(0, 6))}`);
    * deterministic run-value-key pass (relabel.ts runValueKeyRenames).
    */
   private applyRenamePlan(plan: import('../skills/relabel.js').RelabelPlan, entries: import('./recorder.js').RecordedEntry[], store: NonNullable<typeof this.browser.learn>): number {
+    // A declared output's key (`do --output`) is never renamed (relabel.ts withoutDeclaredRenames).
+    const kept = withoutDeclaredRenames(plan, entries);
+    if (kept.dropped.length) console.error(`[relabel] kept ${kept.dropped.length} declared output name(s): ${kept.dropped.join('; ')}`);
     const applied = applyRelabelToEntries(entries, plan);
     // The ledger takes the same renames, or every renamed `output:`
     // origin stops resolving: buildFlow binds pinned skills against
@@ -860,7 +871,7 @@ ${describeLeaks(leaks.slice(0, 6))}`);
         type: 'result',
         ok: false,
         error: message,
-        errorKind: infra ? 'infra' : 'command',
+        errorKind: isUsageError(err) ? 'usage' : infra ? 'infra' : 'command',
       });
     }
   }
@@ -871,7 +882,15 @@ ${describeLeaks(leaks.slice(0, 6))}`);
       case 'ping':
         // The store rides on ping so the CLI can refuse to reuse a daemon
         // whose store is not the one the command wants (protocol.ts storeMismatch).
-        return { pid: process.pid, session: this.opts.session, learning: Boolean(this.browser.learn), skillsDir: this.browser.learn?.dir ?? null };
+        // `launch`: how it was started, so the CLI can say when a launch-only
+        // flag given now (--headed, --record, --script) cannot apply.
+        return {
+          pid: process.pid,
+          session: this.opts.session,
+          learning: Boolean(this.browser.learn),
+          skillsDir: this.browser.learn?.dir ?? null,
+          launch: { headed: Boolean(this.opts.headed || process.env.SITELOOPER_HEADED === '1'), record: this.browser.recording, script: Boolean(this.browser.script) },
+        };
 
       case 'open': {
         // A recording's session begins here: the scrub learns the origin's credential facts.
@@ -939,6 +958,7 @@ ${describeLeaks(leaks.slice(0, 6))}`);
       case 'do':
       case 'assert': {
         const asserting = req.command === 'assert';
+        const declared = this.declared.declare(a.outputs, asserting);
         const overrides = {
           provider: a.provider ? String(a.provider) : undefined,
           model: a.model ? String(a.model) : undefined,
@@ -969,10 +989,12 @@ ${describeLeaks(leaks.slice(0, 6))}`);
           // no read-backs (it publishes nothing).
           ...(asserting ? { assert: true as const } : this.actingActor() ? { actor: this.actingActor() } : this.actorShadow() ? { shadow: this.actorShadow() } : {}),
           ...(!asserting && this.locateReadBack() ? { locateReadBack: this.locateReadBack()! } : {}),
+          ...(declared.length ? { declaredOutputs: declared } : {}),
         };
         // Where this instruction's recording starts, so learning can read back
         // exactly what it did (and nothing from earlier instructions).
         const mark = this.browser.script?.mark() ?? 0;
+        this.declaredNow = declared;
         try {
           // Zero-model path: a validated skill whose template matches this
           // instruction word for word replays without any LLM call. If it
@@ -1050,6 +1072,8 @@ ${describeLeaks(leaks.slice(0, 6))}`);
           const pinned = learned?.compiled ?? learned?.merged ?? result.skill?.invoked;
           if (pinned) this.browser.script?.pinSkill(pinned);
           if (result.skill) this.state.recordSkill(result.skill, learned);
+          // A declared key is the session's once an instruction reported it (a failed one may be retried).
+          if (result.report.status === 'success') this.declared.claim(declared);
           return {
             ...result,
             model: provider.model,
@@ -1057,6 +1081,7 @@ ${describeLeaks(leaks.slice(0, 6))}`);
             ...(learned ? { learned } : {}),
           };
         } finally {
+          this.declaredNow = [];
           if (this.inflight === controller) this.inflight = null;
         }
       }
@@ -2223,6 +2248,9 @@ ${direct.prelude}` : recoveryText) + blankNote + resetNote + namesNote,
               screenshotDir,
               signal: opts.signal,
               onProgress: opts.progress,
+              // A step recorded with `do --output` (or re-recorded from one) holds this recovery to the
+              // same keys: the agent is told them, asked once, and the step fails without them.
+              ...(step.declaredOutputs?.length ? { declaredOutputs: step.declaredOutputs } : {}),
               // A part-way replay opened this step's recording group; the
               // recovery continues it rather than opening a second one.
               ...(direct.prelude ? { recordAs: { text, resume: true as const } } : {}),
@@ -3047,7 +3075,11 @@ ${direct.prelude}` : recoveryText) + blankNote + resetNote + namesNote,
     // An assertion's replay is recorded as an assertion (RecordedInstruction
     // .assert): the command's own, and a flow step whose every candidate is
     // an assertion procedure.
-    this.browser.script?.beginInstruction(instruction, { url, ...(asserting || candidates.every((c) => c.skill.assert) ? { assert: true as const } : {}) });
+    this.browser.script?.beginInstruction(instruction, {
+      url,
+      ...(asserting || candidates.every((c) => c.skill.assert) ? { assert: true as const } : {}),
+      ...(this.declaredNow.length ? { declaredOutputs: [...this.declaredNow] } : {}),
+    });
     let match: { skill: import('../skills/store.js').Skill; params: Record<string, string> } | null = null;
     let replay: NonNullable<Awaited<ReturnType<typeof executeTool>>['replay']> | null = null;
     let attempts = 0;
@@ -3356,18 +3388,27 @@ ${direct.prelude}` : recoveryText) + blankNote + resetNote + namesNote,
       record.warnings = [...(record.warnings ?? []), ...said];
     }
     if (unobservedProse.length) progress(`[replay] dropped ${unobservedProse.length} summary clause(s) this run did not observe`);
+    // Declared outputs (`do --output`) the replay did not publish: the
+    // instruction fails naming them, as the loop files a report that left
+    // one out (shared/declared-outputs.ts).
+    const undeclared = missingDeclared(this.declaredNow, report.evidence?.values);
+    if (undeclared.length) {
+      progress(`[replay] declared output(s) not reported: ${undeclared.join(', ')}; filed as a failure`);
+      report.status = 'failure';
+      report.summary = missingDeclaredSummary(undeclared, report.summary);
+    }
     // Keep the conversation coherent for later instructions: the same one-line
     // entry the loop would have written.
     this.state.messages.push({ role: 'user', content: instruction });
     const facts = Object.entries(report.evidence?.values ?? {})
       .map(([k, v]) => `${k}=${v}`)
       .join(', ');
-    this.state.messages.push({ role: 'assistant', content: `[report] success: ${report.summary}${facts ? ' | ' + facts : ''}` });
+    this.state.messages.push({ role: 'assistant', content: `[report] ${report.status}: ${report.summary}${facts ? ' | ' + facts : ''}` });
     // Close the recording's instruction group the way the loop's finish()
     // does. Without it a zero-model step had steps but no report, the flow
     // export dropped it, and the replayed sign-in went missing from the flow.
     this.browser.script?.endInstruction({
-      status: 'success',
+      status: report.status,
       summary: report.summary,
       values: Object.fromEntries(Object.entries(report.evidence?.values ?? {}).map(([k, v]) => [k, String(v)])),
       skill: match.skill.id,

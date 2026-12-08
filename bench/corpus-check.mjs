@@ -291,7 +291,8 @@ function classifyCompile(r) {
   const warnKinds = [...new Set(diags.filter((d) => d.severity !== 'error').map((d) => d.code))].sort();
   const blockers = Array.isArray(j?.compileBlockers) ? j.compileBlockers : [];
   if (r.code === 0) return { status: 'compiled', kinds: [], warnKinds, blockers };
-  if (r.code === 2) {
+  // 0.9.0 exits 1 for a refused recording; earlier commits exit 2.
+  if (r.code === 1 || r.code === 2) {
     // A refusal with no typed diagnostic is still a refusal — `not compilable`
     // (no converged procedure) reaches the CLI as a blocker list, not a code.
     const kinds = errorKinds.length ? errorKinds : blockers.length ? ['no-procedure'] : ['refused'];

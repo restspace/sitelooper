@@ -206,6 +206,9 @@ let compile;
 if (args.compiled) {
   const src = path.resolve(String(args.compiled));
   for (const f of [`${name}.flow.ts`, `${name}.spec.ts`]) fs.copyFileSync(path.join(src, f), path.join(tmpDir, f));
+  // A 0.9 runtime flow is a set: its data file and the shared runtime directory travel with it.
+  if (fs.existsSync(path.join(src, `${name}.flow.data.ts`))) fs.copyFileSync(path.join(src, `${name}.flow.data.ts`), path.join(tmpDir, `${name}.flow.data.ts`));
+  if (fs.existsSync(path.join(src, '_sitelooper'))) fs.cpSync(path.join(src, '_sitelooper'), path.join(tmpDir, '_sitelooper'), { recursive: true });
   console.log(`[spec-replay] using compiled files from ${src} (no compile)`);
   compile = { status: 0, stdout: `copied ${name}.flow.ts and ${name}.spec.ts from ${src}
 `, stderr: '' };
@@ -217,12 +220,12 @@ const compileOut = `${compile.stdout || ''}${compile.stderr || ''}`;
 fs.writeFileSync(path.join(outDir, `${tag}-spec-compile.log`), compileOut);
 console.log(compileOut.trim());
 
-// compile exit 2 == "not compilable" (a step has no converged procedure),
+// compile exit 1 (0.9.0; 2 before it) == refused or "not compilable" (a step has no converged procedure),
 // per the CLI contract — that is a real, reportable outcome for this arm,
 // not a script failure, so it still writes a result file.
 const compilable = compile.status === 0;
-if (compile.status !== 0 && compile.status !== 2) {
-  console.error(`[spec-replay] compile exited ${compile.status} unexpectedly (neither 0 nor 2) — aborting`);
+if (compile.status !== 0 && compile.status !== 1 && compile.status !== 2) {
+  console.error(`[spec-replay] compile exited ${compile.status} unexpectedly (not 0, 1 or 2) — aborting`);
   fs.writeFileSync(
     path.join(outDir, `${tag}-spec-result.json`),
     JSON.stringify(

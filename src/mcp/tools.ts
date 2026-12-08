@@ -21,22 +21,23 @@ export interface ToolContext {
   /** The CLI entry script (tests point this at a stub); default bin/sitelooper.js. */
   cliPath?: string;
   jobs: JobTable;
-  /** SITELOOPER_MCP_ALLOW_RESET_CMD=1: accept a `reset_cmd` input on build_start, check, repair_propose and rerecord. */
+  /** SITELOOPER_MCP_ALLOW_RESET_CMD=1: accept a `reset_cmd` input on build, verify, check, repair_propose and rerecord. */
   allowResetCmd: boolean;
 }
 
 export const TOOL_NAMES = [
-  'open', 'do', 'assert', 'set_var', 'peek', 'screenshot', 'save_flow', 'list_flows',
-  'build_start', 'check', 'repair_propose', 'repair_apply', 'rerecord', 'job_status',
-  'sessions', 'stop', 'doctor',
+  'open', 'record', 'do', 'assert', 'set_var', 'peek', 'screenshot', 'finish_recording', 'save_flow',
+  'brief', 'note', 'list_flows', 'compile', 'build', 'build_start', 'verify', 'check', 'run',
+  'repair_propose', 'repair_apply', 'rerecord', 'job_status', 'sessions', 'stop', 'doctor',
 ] as const;
 
 const EXIT_MEANING: Record<number, string> = {
   0: 'success',
   1: 'agent/recording failure',
-  2: 'unavailable or invalid input',
+  2: 'unavailable (browser, key, Playwright or setup)',
   3: 'replay did not converge',
   4: 'compiled spec or readiness failed',
+  5: 'invalid usage',
 };
 
 const MAX_TEXT = 60_000;
@@ -252,8 +253,8 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
     server,
     'open',
     'Navigate a browser session to a URL (no model involved); starts the session if it is not running. ' +
-      'learn and headed apply only when this call starts the session: learn=true records every later do/assert as a reusable flow step (needed before save_flow). ' +
-      'Typical authoring: open (learn) → set_var → do/assert per outcome → save_flow → build_start.',
+      'learn and headed apply only when this call starts the session: learn=true records every later do/assert as a reusable flow step (needed before finish_recording; the record tool does this for you). ' +
+      'Typical authoring: record (or open with learn) → set_var → do/assert per outcome → finish_recording → build.',
     {
       url: positional('url').describe('The URL to open.'),
       learn: z.boolean().optional().describe('Record a flow in this session (--learn). Only takes effect when the session starts.'),
@@ -262,6 +263,22 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
       cwd: cwdField,
     },
     sync('open', (a) => ({ argv: [...sessionArgs(a.session), ...(a.learn ? ['--learn'] : []), ...(a.headed ? ['--headed'] : []), 'open', a.url, '--json', '--progress'] })),
+    { openWorldHint: true },
+  );
+
+  register(
+    server,
+    'record',
+    'Start recording a named flow: starts a learn session (default session name = the flow name), opens the URL and makes it the current session. ' +
+      'Then use do/assert per outcome and finish_recording.',
+    {
+      name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]*$/, 'letters, digits, ., - and _').describe('Flow name.'),
+      url: positional('url').describe('The URL to open.'),
+      session: sessionField,
+      headed: z.boolean().optional().describe('Show the browser window (--headed).'),
+      cwd: cwdField,
+    },
+    sync('record', (a) => ({ argv: [...(a.session ? ['--session', a.session] : []), ...(a.headed ? ['--headed'] : []), 'record', a.name, a.url, '--json', '--progress'] })),
     { openWorldHint: true },
   );
 
@@ -276,11 +293,15 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
       instruction: z.string().min(1).describe('The outcome to achieve and how to verify it (sent on stdin, so any text is safe).'),
       timeout_s: z.number().int().positive().optional().describe('Overall deadline in seconds (--timeout).'),
       max_turns: z.number().int().positive().optional().describe('Agent turn budget (--max-turns).'),
+      outputs: z
+        .array(z.string().regex(/^[a-z][a-z0-9_]*$/, 'lowercase letters, digits and _, starting with a letter'))
+        .optional()
+        .describe('Stable output names the report must carry as detail keys (repeated --output). A flow compiled from this step exposes exactly these as typed outputs.'),
       session: sessionField,
       cwd: cwdField,
     },
     sync('do', (a) => ({
-      argv: [...sessionArgs(a.session), 'do', '--stdin', '--json', '--progress', ...(a.timeout_s ? ['--timeout', String(a.timeout_s)] : []), ...(a.max_turns ? ['--max-turns', String(a.max_turns)] : [])],
+      argv: [...sessionArgs(a.session), 'do', '--stdin', '--json', '--progress', ...(a.timeout_s ? ['--timeout', String(a.timeout_s)] : []), ...(a.max_turns ? ['--max-turns', String(a.max_turns)] : []), ...(a.outputs ?? []).flatMap((k: string) => ['--output', k])],
       stdin: a.instruction,
     })),
     { openWorldHint: true },
@@ -364,31 +385,92 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
     { readOnlyHint: true },
   );
 
+  const finishRecording = (tool: string): Handler => async (a, extra) => {
+    if (a.keep_session) {
+      return errorResult('keep_session is not supported yet: the CLI can only save a flow by stopping the session (stop --save-flow). Call without keep_session, then record again to continue.');
+    }
+    const where = resolveCwd(a.cwd);
+    if ('error' in where) return where.error;
+    // No bundle: the CLI exports into the project's bundleDir itself.
+    if (a.bundle === undefined) {
+      const argv = [...sessionArgs(a.session), 'stop', '--save-flow', a.name, '--json'];
+      return cliResult(tool, argv, await run(argv, where.cwd, extra));
+    }
+    const stopArgv = [...sessionArgs(a.session), 'stop', '--save-flow', a.name, '--no-export', '--json'];
+    const stopped = await run(stopArgv, where.cwd, extra);
+    if (stopped.exitCode !== 0) return cliResult(tool, stopArgv, stopped);
+    const exportArgv = ['flow', 'export', a.name, '--out', path.resolve(where.cwd, a.bundle), '--json'];
+    const exported = await run(exportArgv, where.cwd, extra);
+    const first = cliResult(tool, stopArgv, stopped);
+    const second = cliResult(tool, exportArgv, exported);
+    return { content: [...first.content, ...second.content], ...(second.isError ? { isError: true } : {}) };
+  };
+  const finishShape = {
+    name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]*$/, 'letters, digits, ., - and _').describe('Flow name.'),
+    bundle: positional('bundle').optional().describe('Export the bundle to this path, relative to cwd or absolute. Omit to let sitelooper export into the project\'s bundleDir (default .sitelooper/flows/<name>.json).'),
+    keep_session: z.boolean().optional().describe('Not supported yet: true is refused, because saving a flow stops the session.'),
+    session: sessionField,
+    cwd: cwdField,
+  };
+
+  register(
+    server,
+    'finish_recording',
+    'Stop a learn session and save what it recorded as a named flow; inside a project the bundle is exported to its bundleDir (or to `bundle` when given). ' +
+      'Closes the session\'s browser (keep_session is not supported yet and is refused). Then call build with the flow name.',
+    finishShape,
+    finishRecording('finish_recording'),
+    { destructiveHint: false },
+  );
+
   register(
     server,
     'save_flow',
-    'Stop a learn session, save what it recorded as a named flow, then export the flow with its pinned procedures to a bundle file (default .sitelooper/procedures.json in cwd). ' +
-      'Closes the session\'s browser. Then call build_start with the flow name.',
+    'Deprecated: use finish_recording. Stop a learn session and save its recording as a named flow, exporting the bundle (to `bundle`, else the project\'s bundleDir).',
+    finishShape,
+    finishRecording('save_flow'),
+    { destructiveHint: false },
+  );
+
+  register(
+    server,
+    'brief',
+    'Give sitelooper standing notes about the app under test (layout, quirks, what to avoid) that every later do/assert sees. Pass `file` (an existing brief file) or `text` (written to a temporary file first), not both. append=true adds to the current brief instead of replacing it.',
     {
-      name: z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9._-]*$/, 'letters, digits, ., - and _').describe('Flow name.'),
-      bundle: positional('bundle').optional().describe('Bundle path, relative to cwd or absolute (default .sitelooper/procedures.json).'),
-      session: sessionField,
+      file: positional('file').optional().describe('Path to a brief file, relative to cwd or absolute.'),
+      text: z.string().min(1).optional().describe('Brief text; stored via a temporary file.'),
+      append: z.boolean().optional().describe('Append to the existing brief (--append).'),
       cwd: cwdField,
     },
     async (a, extra) => {
+      if ((a.file === undefined) === (a.text === undefined)) return errorResult('invalid usage: give exactly one of file or text');
       const where = resolveCwd(a.cwd);
       if ('error' in where) return where.error;
-      const stopArgv = [...sessionArgs(a.session), 'stop', '--save-flow', a.name, '--json'];
-      const stopped = await run(stopArgv, where.cwd, extra);
-      if (stopped.exitCode !== 0) return cliResult('save_flow', stopArgv, stopped);
-      const bundle = path.resolve(where.cwd, a.bundle ?? '.sitelooper/procedures.json');
-      const exportArgv = ['flow', 'export', a.name, '--out', bundle, '--json'];
-      const exported = await run(exportArgv, where.cwd, extra);
-      const first = cliResult('save_flow', stopArgv, stopped);
-      const second = cliResult('save_flow', exportArgv, exported);
-      return { content: [...first.content, ...second.content], ...(second.isError ? { isError: true } : {}) };
+      let file = a.file as string | undefined;
+      let tmpDir: string | undefined;
+      try {
+        if (file === undefined) {
+          tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitelooper-brief-'));
+          file = path.join(tmpDir, 'brief.md');
+          fs.writeFileSync(file, a.text as string);
+        }
+        const argv = ['brief', file, ...(a.append ? ['--append'] : []), '--json'];
+        return cliResult('brief', argv, await run(argv, where.cwd, extra));
+      } finally {
+        if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     },
-    { destructiveHint: false },
+  );
+
+  register(
+    server,
+    'note',
+    'Add one short note to the current session or project notes (a fact learned while exploring, e.g. "the Save button is under the kebab menu"). Plain text, no secrets.',
+    {
+      text: positional('text').describe('The note.'),
+      cwd: cwdField,
+    },
+    sync('note', (a) => ({ argv: ['note', a.text, '--json'] })),
   );
 
   register(
@@ -402,28 +484,70 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
 
   register(
     server,
-    'build_start',
-    'Start a background job that compiles a saved flow (or bundle) into a Playwright .flow.ts/.spec.ts and verifies it (readiness: clean runs). ' +
-      'With a reset command (sitelooper.config.json resetCommand) it first converges, re-recording failing steps with the model. ' +
-      'Readiness needs a reset command or fixture_isolation. Returns a job_id at once: poll job_status until done/failed (minutes).',
+    'compile',
+    'Compile a saved flow (or bundle) into a Playwright .flow.ts/.spec.ts without running it (no browser, no model). Use build to compile and prove it. style: "runtime" (default) or "readable".',
     {
       flow: positional('flow').describe('Flow name or bundle path.'),
-      vars: varsField,
+      style: z.enum(['runtime', 'readable']).optional().describe('Spec style (--style).'),
+      cwd: cwdField,
+    },
+    sync('compile', (a) => ({ argv: ['compile', a.flow, ...(a.style ? ['--style', a.style] : []), '--json'] })),
+  );
+
+  const buildShape = {
+    flow: positional('flow').describe('Flow name or bundle path.'),
+    vars: varsField,
+    fixture_isolation: z.boolean().optional().describe('Declare that project fixtures prepare fresh data (--fixture-isolation).'),
+    converge: z
+      .union([z.boolean(), z.number().int().min(1)])
+      .optional()
+      .describe('true = --converge (default rounds), N = --converge N rounds, false = --no-converge (compile and readiness only).'),
+    ...reset,
+    cwd: cwdField,
+  };
+  const buildJob = (tool: string) => job(tool, (a) => ({
+    argv: [
+      'build', a.flow, ...varArgs(a.vars),
+      ...(a.fixture_isolation ? ['--fixture-isolation'] : []),
+      ...(a.converge === true ? ['--converge'] : typeof a.converge === 'number' ? ['--converge', String(a.converge)] : a.converge === false ? ['--no-converge'] : []),
+      ...resetArgs(ctx, a), '--json', '--progress',
+    ],
+  }));
+
+  register(
+    server,
+    'build',
+    'Start a background job that compiles a saved flow (or bundle) into a Playwright .flow.ts/.spec.ts and verifies it (readiness: clean runs). ' +
+      'With a reset command (sitelooper.config.json isolation.reset) it first converges, re-recording failing steps with the model. ' +
+      'Readiness needs a reset command or fixture_isolation. Returns a job_id at once: poll job_status until done/failed (minutes).',
+    buildShape,
+    buildJob('build'),
+    { openWorldHint: true },
+  );
+
+  register(
+    server,
+    'build_start',
+    'Deprecated: use build. Starts the same background job (compile and verify a saved flow); poll job_status.',
+    buildShape,
+    buildJob('build_start'),
+    { openWorldHint: true },
+  );
+
+  register(
+    server,
+    'verify',
+    'Start a background job that runs the readiness gate on a compiled <name>.flow.ts: several clean runs under plain Playwright with fresh values (same as check with ready=true). Returns a job_id: poll job_status.',
+    {
+      flow_file: positional('flow_file').describe('Path to the .flow.ts file, relative to cwd or absolute.'),
+      runs: z.number().int().min(1).optional().describe('Readiness executions (--runs).'),
       fixture_isolation: z.boolean().optional().describe('Declare that project fixtures prepare fresh data (--fixture-isolation).'),
-      converge: z
-        .union([z.boolean(), z.number().int().min(1)])
-        .optional()
-        .describe('true = --converge (default rounds), N = --converge N rounds, false = --no-converge (compile and readiness only).'),
+      vars: varsField,
       ...reset,
       cwd: cwdField,
     },
-    job('build_start', (a) => ({
-      argv: [
-        'build', a.flow, ...varArgs(a.vars),
-        ...(a.fixture_isolation ? ['--fixture-isolation'] : []),
-        ...(a.converge === true ? ['--converge'] : typeof a.converge === 'number' ? ['--converge', String(a.converge)] : a.converge === false ? ['--no-converge'] : []),
-        ...resetArgs(ctx, a), '--json', '--progress',
-      ],
+    job('verify', (a) => ({
+      argv: ['verify', a.flow_file, ...(a.runs ? ['--runs', String(a.runs)] : []), ...(a.fixture_isolation ? ['--fixture-isolation'] : []), ...varArgs(a.vars), ...resetArgs(ctx, a), '--json', '--progress'],
     })),
     { openWorldHint: true },
   );
@@ -431,28 +555,38 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
   register(
     server,
     'check',
-    'Run a compiled <name>.flow.ts once under plain Playwright (no model) and report pass/fail (exit 4 = failed, 2 = could not run). ' +
-      'With ready=true it runs the readiness gate (several clean runs) as a background job: the call returns a job_id; poll job_status.',
+    'Start a background job that runs a compiled <name>.flow.ts once under plain Playwright (no model) and reports pass/fail (exit 4 = failed, 2 = could not run). ' +
+      'With ready=true it runs the readiness gate (several clean runs) instead; verify is the same. Returns a job_id: poll job_status.',
     {
       flow_file: positional('flow_file').describe('Path to the .flow.ts file, relative to cwd or absolute.'),
-      ready: z.boolean().optional().describe('Readiness check (--ready), run as a job.'),
+      ready: z.boolean().optional().describe('Readiness check (--ready).'),
       runs: z.number().int().min(1).optional().describe('Readiness executions (--runs), with ready.'),
       fixture_isolation: z.boolean().optional().describe('Declare that project fixtures prepare fresh data (--fixture-isolation), with ready.'),
       vars: varsField,
       ...reset,
       cwd: cwdField,
     },
-    async (a, extra) => {
-      const build = (x: any) => ({
-        argv: [
-          'check', x.flow_file, ...(x.ready ? ['--ready'] : []),
-          ...(x.ready && x.runs ? ['--runs', String(x.runs)] : []),
-          ...(x.ready && x.fixture_isolation ? ['--fixture-isolation'] : []),
-          ...varArgs(x.vars), ...resetArgs(ctx, x), '--json', '--progress',
-        ],
-      });
-      return a.ready ? job('check', build)(a, extra) : sync('check', build)(a, extra);
+    job('check', (x) => ({
+      argv: [
+        'check', x.flow_file, ...(x.ready ? ['--ready'] : []),
+        ...(x.ready && x.runs ? ['--runs', String(x.runs)] : []),
+        ...(x.ready && x.fixture_isolation ? ['--fixture-isolation'] : []),
+        ...varArgs(x.vars), ...resetArgs(ctx, x), '--json', '--progress',
+      ],
+    })),
+    { openWorldHint: true },
+  );
+
+  register(
+    server,
+    'run',
+    'Start a background job that replays a recorded flow in a browser (the recorded procedures, with the model only as fallback) and reports the outputs. Returns a job_id: poll job_status.',
+    {
+      flow: positional('flow').describe('Flow name, bundle or .flow.ts path.'),
+      vars: varsField,
+      cwd: cwdField,
     },
+    job('run', (a) => ({ argv: ['run', a.flow, ...varArgs(a.vars), '--json', '--progress'] })),
     { openWorldHint: true },
   );
 
@@ -507,7 +641,7 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
   register(
     server,
     'job_status',
-    'Report a background job started by build_start, check (ready), repair_propose or rerecord: status running|done|failed, the last progress lines, and the final JSON result and exit code when finished. ' +
+    'Report a background job started by build, verify, check, run, repair_propose or rerecord (or the deprecated build_start): status running|done|failed, the last progress lines, and the final JSON result and exit code when finished. ' +
       'Waits up to wait_s seconds for the job to finish before answering.',
     {
       job_id: z.string().min(1).describe('The job_id a job-starting tool returned.'),
@@ -540,7 +674,7 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
   register(
     server,
     'stop',
-    'Stop a browser session (closes its browser and daemon) without saving a flow. Use save_flow instead to keep a learn session\'s recording.',
+    'Stop a browser session (closes its browser and daemon) without saving a flow. Use finish_recording instead to keep a learn session\'s recording.',
     { session: sessionField, cwd: cwdField },
     sync('stop', (a) => ({ argv: [...sessionArgs(a.session), 'stop', '--json'] })),
     { destructiveHint: true },

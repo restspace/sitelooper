@@ -115,7 +115,7 @@ d('execution parity (daemon replay vs emitted artifact)', () => {
     // inline is what it means outside one.
     fs.writeFileSync(
       path.join(emitDir, 'pw-shim.mjs'),
-      "export { expect } from '@playwright/test';\nexport const test = { step: async (_name, fn) => await fn() };\n",
+      "export { expect } from '@playwright/test';\nexport const test = { step: async (_name, fn) => await fn(), extend: () => ({}) };\n",
     );
   }, 60_000);
 

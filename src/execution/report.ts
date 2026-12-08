@@ -165,7 +165,7 @@ export interface GivenEvidence {
  * (bench/provenance-census.mjs, 308 published runs) found 389 stored template
  * values carrying a typed slot; a hard effect line after the typing covered
  * only 121, and among the rest were sign-in passwords published as findings
- * (fwrd78, fwrd79, fwrd83: `password: "bench-pass-1234"`).
+ * (fwrd78, fwrd79, fwrd83: `password: "<seed password>"`).
  *
  * So a typed slot is reported only where this run COMMITTED it — a click's own
  * diff showed it outside its control (GivenEvidence.committed) — or a read of

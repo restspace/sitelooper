@@ -124,12 +124,12 @@ describe('standalone execution source', () => {
     expect(source).toContain("changedCreation(urlPart(urlBefore2, 'p1'), await urlPartWhen(page, 'p1', urlBefore2))");
     expect(source).toContain('=> urlMatches(');
     // ...and the gate verdicts with the observation they are asked over.
-    expect(source).toContain("await urlEffect(page, 'http://app.test/record/{{d1}}', p, '01-actions s_runtime/2', volatile1, obs2?.link());");
+    expect(source).toContain("await urlEffect(page, (RUN_ORIGIN + '/record/{{d1}}'), p, '01-actions s_runtime/2', volatile1, obs2?.link());");
     expect(source).toContain("alertGate(alertsBefore2, alertsAfter2, { where: '01-actions s_runtime/2', isRead: false, expectedContains: 'Saved {{v1}}', params: p, effectConfirmed: changes2.confirmed === true });");
     expect(source).toContain('alertsAfter2 = await settledAlerts(page);');
     // ...a navigation resolved through the shared retargetNavigation, whose
     // verdict this step's alert gate reads the cause of a dead page off.
-    expect(source).toMatch(/nav\d+ = navigationTarget\('http:\/\/app\.test\/record\/7', page, volatile1, '01-actions s_runtime\/\d+'\);/);
+    expect(source).toMatch(/nav\d+ = navigationTarget\(\(RUN_ORIGIN \+ '\/record\/7'\), page, volatile1, '01-actions s_runtime\/\d+'\);/);
     expect(source).toMatch(/alertGate\(alertsBefore\d+, alertsAfter\d+, \{ where: '01-actions s_runtime\/\d+', isRead: false, params: p, navigatedToStale: nav\d+\.stale \}\);/);
     expect(source).toContain("errorPageGate(page, '01-actions s_runtime/1');");
     expect(source).toContain('const verdict = alertVerdict(before, after ? after.alerts : null, ctx, after ? after.complete : true);');
@@ -137,17 +137,17 @@ describe('standalone execution source', () => {
     expect(source).toContain('linesBefore2 = await capturePageLines(page);');
     // ...with positional resolution reported by the resolution itself, not guessed at compile time.
     expect(source).toContain(
-      "const changes2 = await expectChanges(page, ['- dialog \"Options\"', '- button \"Apply\"', '- combobox \"Project\": {{v1}}'], p, { tag: '01-actions s_runtime/2', tool: 'click', leftByLink: leftByLink('http://app.test/record/{{d1}}', page.url(), p, obs2?.link()), positionalResolution: positional2 }, linesBefore2, 1, linesAfter2);",
+      "const changes2 = await expectChanges(page, ['- dialog \"Options\"', '- button \"Apply\"', '- combobox \"Project\": {{v1}}'], p, { tag: '01-actions s_runtime/2', tool: 'click', leftByLink: leftByLink((RUN_ORIGIN + '/record/{{d1}}'), page.url(), p, obs2?.link()), positionalResolution: positional2 }, linesBefore2, 1, linesAfter2);",
     );
     expect(source).toContain('absentDialog = changes2.absentDialog ?? null;');
     expect(source).toContain('positional2 = positional2 || hit1.structural || hit1.nth !== undefined;');
     // ...and every locator resolved through the shared policy with the daemon's policy inputs.
     // A click that minted a record and raised an alert is no navigation: it resolves through `pick`,
     // with no fallback to its recorded url (the shared recordedAsNavigation)...
-    expect(source).toContain("], '01-actions s_runtime/2 target', { stayOnOrigin: 'http://app.test', waitMs: RESOLVE_WAIT_MS }, { drift: run.drift });");
-    expect(source).not.toContain("'http://app.test/record/{{d1}}', p, { drift: run.drift }");
+    expect(source).toContain("], '01-actions s_runtime/2 target', { stayOnOrigin: RUN_ORIGIN, waitMs: RESOLVE_WAIT_MS }, { drift: run.drift });");
+    expect(source).not.toContain("(RUN_ORIGIN + '/record/{{d1}}'), p, { drift: run.drift }");
     // ...and one recorded only moving does, through the shared navigation fallback, held on arrival to the lines it was recorded adding.
-    expect(source).toMatch(/const (hit\d+) = await pickOrNavigate\(page, \[[^;]*?\], '01-actions s_measured\/5 target', \{[^}]*\}, 'http:\/\/app\.test\/records', p, \{ drift: run\.drift \}, undefined, \{ added: \['- heading "Records for \{\{v1\}\}"'\], dialect: 2 \}\);\s+if \(!\1\) return \{ status: 'skipped' \};/);
+    expect(source).toMatch(/const (hit\d+) = await pickOrNavigate\(page, \[[^;]*?\], '01-actions s_measured\/5 target', \{[^}]*\}, \(RUN_ORIGIN \+ '\/records'\), p, \{ drift: run\.drift \}, undefined, \{ added: \['- heading "Records for \{\{v1\}\}"'\], dialect: 2 \}\);\s+if \(!\1\) return \{ status: 'skipped' \};/);
     expect(source).toContain('const unshown = await arrivalStop(page, {');
     expect(source).toMatch(/const hit\d+ = await pick\(page, \[/);
     // ...a text wait's held-elsewhere fallback over its hoisted observations, and the echo ledger.
@@ -179,13 +179,13 @@ describe('standalone execution source', () => {
     expect(source).toContain('    pageTraffic(page);');
     expect(source).toContain('const { attempt } = await selectWithRecipe(loc.page(), loc, label, recipeBook, fallbackValue);');
     // ...and the fingerprinted segment's gate, measured as replay measures it.
-    expect(source).toContain("await preconditionGate('http://app.test/', page.url(), p, '01-actions s_measured', cosine(recordedFingerprint('01-actions', 's_measured'), (await fingerprintPage(page)) ?? undefined));");
+    expect(source).toContain("await preconditionGate((RUN_ORIGIN + '/'), page.url(), p, '01-actions s_measured', cosine(recordedFingerprint('01-actions', 's_measured'), (await fingerprintPage(page)) ?? undefined));");
     expect(source).toContain('async function fingerprintPage(page: Page): Promise<number[] | null> {');
     // ...the frame and page context: a frame root ahead of the chain, the page gate, the popup armed and followed.
-    expect(source).toContain(`const root2 = await frameRoot(page, [{"selectors":["iframe[title=\\"Payment\\"]","iframe >> nth=0"],"title":"Payment","urlPattern":"http://app.test/pay"}], '01-actions s_runtime/15 target');`);
+    expect(source).toContain(`const root2 = await frameRoot(page, [{"selectors":["iframe[title=\\"Payment\\"]","iframe >> nth=0"],"title":"Payment","urlPattern":(RUN_ORIGIN + "/pay")}], '01-actions s_runtime/15 target');`);
     expect(source).toMatch(/\{ locator: root2\.locator\('#control'\), index: 0/);
     expect(source).toContain("pageGate(page, 0, '01-actions s_runtime/15');");
-    expect(source).toContain(`landing15 = await armPageEffect(page, {"kind":"popup","urlPattern":"http://app.test/popup"}, '01-actions s_runtime/15');`);
+    expect(source).toContain(`landing15 = await armPageEffect(page, {"kind":"popup","urlPattern":(RUN_ORIGIN + "/popup")}, '01-actions s_runtime/15');`);
     expect(source).toContain('if (moved15) page = run.page = moved15;');
     expect(source).toMatch(/outputs\['01-actions\.framed'\] = 'root' in framed\d+ \? await readOptional\(page, \[/);
     // ...and an assertion's checks, a miss raised through the shared assert module.

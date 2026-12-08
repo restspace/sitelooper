@@ -41,7 +41,7 @@ const bodyOf = (source: string) => source.slice(source.indexOf('export const ste
 
 /** The policy argument of the first `pick(`/`readOptional(`/`resolveTarget(` call in the body. */
 function policyOf(source: string): string {
-  const m = /\], '01-do s_1\/\d+ (?:target|source)', (\{[^\n]*?\}), (?:(?:async )?\(loc: Locator\)[^\n]*?, |'[^'\n]*', p, )?\{ drift: run\.drift/.exec(bodyOf(source));
+  const m = /\], '01-do s_1\/\d+ (?:target|source)', (\{[^\n]*?\}), (?:(?:async )?\(loc: Locator\)[^\n]*?, |'[^'\n]*', p, |\(RUN_ORIGIN \+ '[^'\n]*'\), p, )?\{ drift: run\.drift/.exec(bodyOf(source));
   if (!m) throw new Error('no resolution call in the emitted body');
   return m[1];
 }
@@ -190,7 +190,7 @@ describe('the policy the artifact derives at compile time', () => {
 
   it('takes stayOnOrigin from a concrete recorded url pattern, else from the live page', () => {
     const chain: SkillStep['locators']['target'] = [{ kind: 'id', selector: '#go' }];
-    expect(policyOf(emit(flowOf([click(chain, { urlPattern: 'http://app.test/items/{{d1}}' })])).source)).toBe("{ stayOnOrigin: 'http://app.test', waitMs: RESOLVE_WAIT_MS }");
+    expect(policyOf(emit(flowOf([click(chain, { urlPattern: 'http://app.test/items/{{d1}}' })])).source)).toBe('{ stayOnOrigin: RUN_ORIGIN, waitMs: RESOLVE_WAIT_MS }');
     expect(policyOf(emit(flowOf([click(chain, { urlPattern: 'https://other.test:8443/x' })])).source)).toBe("{ stayOnOrigin: 'https://other.test:8443', waitMs: RESOLVE_WAIT_MS }");
     // a pattern whose ORIGIN is not concrete, or no pattern at all: the page decides at run time
     expect(policyOf(emit(flowOf([click(chain, { urlPattern: '{{v1}}/items' })])).source)).toBe('{ stayOnOrigin: originOf(page.url()) ?? undefined, waitMs: RESOLVE_WAIT_MS }');
@@ -410,7 +410,7 @@ describe('frame and page context in the emitted body', () => {
   it('arms a recorded popup after the target resolves and before the click, and continues on it', () => {
     const body = bodyOf(emit(flowOf([{ ...click(save), effect: { kind: 'popup', urlPattern: 'http://app.test/popup/child' } }, click(save)], {})).source);
     const pick = body.indexOf('const hit1 = await pick(page, [');
-    const arm = body.indexOf(`landing1 = await armPageEffect(page, {"kind":"popup","urlPattern":"http://app.test/popup/child"}, '01-do s_1/1');`);
+    const arm = body.indexOf(`landing1 = await armPageEffect(page, {"kind":"popup","urlPattern":(RUN_ORIGIN + "/popup/child")}, '01-do s_1/1');`);
     const act = body.indexOf('await click(hit1.locator, { obs: obs1 }).catch(actionFailed);');
     expect(pick).toBeGreaterThan(-1);
     expect(arm).toBeGreaterThan(pick);

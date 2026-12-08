@@ -37,8 +37,9 @@ import { compileFlow, exportFlowBundle, liftReadableFlowFile, readableTarget, re
 import { flowFileStyle, isReadableFlowFile, LiftError, liftFlowFile, readableSource, readableSpecHash } from '../src/spec/lift.js';
 import { runReadinessCheck } from '../src/spec/readiness.js';
 import { recompileAfterRerecord, resolveRerecordInput } from '../src/spec/rerecord-input.js';
-import { readableRepairRefusal } from '../src/spec/repair.js';
+import { holdFiles, readableStoreRefusal, repairFlagRefusal } from '../src/spec/repair.js';
 import type { SpecCheckResult } from '../src/spec/check.js';
+import { readFlowSource } from '../src/spec/flow-set.js';
 
 const dirs: string[] = [];
 const saved: Record<string, string | undefined> = {};
@@ -151,7 +152,8 @@ describe('style selection on compile', () => {
     expect(compileFlow(p.bundle, { outDir: p.out, style: 'runtime' }).style).toBe('runtime');
     expect(flowFileStyle(read(file))).toBe('runtime');
     expect(compileFlow(p.bundle, { outDir: p.out, defaultStyle: 'readable' }).style).toBe('runtime');
-    expect(read(file)).toContain('@sitelooper-flow-begin');
+    // The runtime layout is a set: FLOW lives in the data file (flow-set.ts).
+    expect(readFlowSource(file)).toContain('@sitelooper-flow-begin');
   });
 
   it('the project default applies to a new file only, and runtime stays the default', () => {
@@ -299,13 +301,36 @@ describe('rerecord and repair on a readable flow file', () => {
     expect(re?.style).toBe('readable');
   });
 
-  it('repair refuses --propose, --dry-run and --out on a readable spec, naming rerecord and compile', () => {
-    expect(readableRepairRefusal('t/items.flow.ts', {})).toBeNull();
-    const msg = readableRepairRefusal('t/items.flow.ts', { propose: true, dryRun: true });
-    expect(msg).toContain('--propose, --dry-run');
+  it('repair refuses the removed --out, --dry-run and --no-check-spec, naming --propose and apply', () => {
+    expect(repairFlagRefusal({})).toBeNull();
+    const msg = repairFlagRefusal({ out: true, dryRun: true, noCheckSpec: true })!;
+    expect(msg).toContain('repair --out, --dry-run, --no-check-spec were removed');
+    expect(msg).toContain('[--propose <proposal.json>]');
+    expect(msg).toContain('sitelooper repair apply <proposal.json>');
+    expect(repairFlagRefusal({ dryRun: true })).toContain('repair --dry-run was removed');
+    expect(msg).toMatch(/^[\x20-\x7e]*$/);
+  });
+
+  it('a readable file compiled from the user store cannot be proposed, and says how to give it a bundle', () => {
+    const msg = readableStoreRefusal('t/items.flow.ts', 'items');
+    expect(msg).toContain('sitelooper flow export items --out <bundle.json>');
     expect(msg).toContain('sitelooper rerecord t/items.flow.ts <step-id>');
-    expect(msg).toContain('sitelooper compile <bundle> --style readable');
-    expect(readableRepairRefusal('x.flow.ts', { out: true })).toContain('--out');
+    expect(msg).toMatch(/^[\x20-\x7e]*$/);
+  });
+
+  it('holds a bundle and a flow file while the loop rewrites them, and hands back what it wrote', () => {
+    const p = project();
+    const bundleBefore = fs.readFileSync(p.bundle, 'utf8');
+    const extra = path.join(p.dir, 'created-later.txt');
+    const held = holdFiles([p.bundle, extra]);
+    fs.writeFileSync(p.bundle, '{"rewritten":true}');
+    fs.writeFileSync(extra, 'new');
+    const after = held.release();
+    expect(after.get(path.resolve(p.bundle))).toBe('{"rewritten":true}');
+    expect(after.get(path.resolve(extra))).toBe('new');
+    expect(fs.readFileSync(p.bundle, 'utf8')).toBe(bundleBefore);
+    expect(fs.existsSync(extra)).toBe(false);
+    expect(() => held.release()).toThrow(/already released/);
   });
 });
 
@@ -319,10 +344,14 @@ describe('cli wiring (source level: importing src/cli.ts runs main())', () => {
   });
 
   it('documents --style on compile, build and rerecord, and the readable repair', () => {
-    expect(cli).toMatch(/compile <flow-or-bundle> [^\n]*\[--style readable\|runtime\]/);
-    expect(cli).toMatch(/build <flow-or-bundle> [^\n]*\[--style readable\|runtime\]/);
-    expect(cli).toMatch(/\[--runs N\] \[--var k=v\] \[--reset-cmd "<command>"\] \[--style readable\|runtime\]/);
-    expect(cli).toContain('On a readable spec, repair runs the spec once');
+    // Help moved out of cli.ts into src/cli/help.ts (0.9.0).
+    const help = fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
+    const entry = (name: string) => {
+      const start = help.indexOf(`  ${name}: {`);
+      return help.slice(start, help.indexOf('\n  },', start));
+    };
+    for (const name of ['compile', 'build', 'rerecord']) expect(entry(name)).toContain('--style readable|runtime');
+    expect(entry('repair')).toContain('On a readable spec it re-records the step it fails at');
   });
 
   it('every compiling command shares the style options, and build/converge/repair compile through them', () => {
@@ -336,9 +365,15 @@ describe('cli wiring (source level: importing src/cli.ts runs main())', () => {
     expect(body.indexOf('if (isReadableFlowFile(source)) return repairReadableCommand(')).toBeGreaterThan(0);
     expect(body.indexOf('if (isReadableFlowFile(source)) return repairReadableCommand(')).toBeLessThan(body.indexOf('before = liftFlowFile(source).spec;'));
     const readable = cli.slice(cli.indexOf('async function repairReadableCommand'), cli.indexOf('// --- rerecord one step'));
-    expect(readable).toContain('readableRepairRefusal(file,');
+    expect(readable).toContain('if (!bundleFile) fail(readableStoreRefusal(file, flowName), 2);');
     expect(readable).toContain('await convergeLoop([file], sub, json, onProgress, rounds, hasModelKey)');
     expect(readable).toContain("stage: 'repair', file, style,");
+    // The loop runs on held files, put back in a finally; the candidate is staged, checked and proposed with its bundle.
+    expect(readable.indexOf('const held = holdFiles([file, bundle]);')).toBeLessThan(readable.indexOf('await convergeLoop('));
+    expect(readable).toMatch(/\} finally \{\s*after = held\.release\(\);\s*\}/);
+    expect(readable.indexOf('stageProposal(file, candidateSource as string)')).toBeLessThan(readable.indexOf('runSpecCheck('));
+    expect(readable.indexOf('runSpecCheck(')).toBeLessThan(readable.indexOf('saveProposal(proposalFile, {'));
+    expect(readable).toContain('recording: { file: path.resolve(bundle), originalHash: sourceHash(originalBundle), source: candidateBundle as string },');
   });
 
   it('result documents carry the style', () => {

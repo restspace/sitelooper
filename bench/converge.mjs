@@ -245,6 +245,8 @@ function repair(k, flowFile) {
   const repaired = flowFile;
   const r = run(`round ${k} repair`, process.execPath, [cli, 'repair', flowFile, '--var', `runid=${args.tag}-p${k}n{n}`, '--converge', '1', '--reset-cmd', resetCmd, '--json'], { json: true, live: true });
   const j = r.json ?? {};
+  // repair only proposes (0.9): apply the checked proposal so the next round runs the repaired file.
+  if (j.proposal && j.outcome === 'proposed' && !r.dry) run(`round ${k} repair apply`, process.execPath, [cli, 'repair', 'apply', j.proposal, '--json'], { json: true });
   const runs = (j.runs ?? []).map((x) => ({ label: x.label, passed: x.passed, total: x.total, status: x.status, tickets: x.tickets }));
   report.flowRuns += runs.length + (j.specCheck?.ran ? 1 : 0);
   // notConverged entries read "02-open (tier B — unresolved reference(s): …)":

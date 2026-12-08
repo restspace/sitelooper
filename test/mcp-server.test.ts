@@ -56,7 +56,13 @@ describe('sitelooper MCP server', () => {
     expect(doTool.description).toContain('{{env:NAME}}');
     expect(doTool.description).toMatch(/one verifiable outcome/i);
     expect(tools.find((t) => t.name === 'assert')!.description).toContain('{{env:NAME}}');
-    for (const n of ['build_start', 'check', 'repair_propose', 'rerecord']) expect(tools.find((t) => t.name === n)!.description).toContain('job_status');
+    for (const n of ['build', 'build_start', 'verify', 'check', 'run', 'repair_propose', 'rerecord']) expect(tools.find((t) => t.name === n)!.description).toContain('job_status');
+    for (const n of ['build_start', 'save_flow']) expect(tools.find((t) => t.name === n)!.description).toMatch(/^Deprecated: use (build|finish_recording)/);
+    expect(tools.map((t) => t.name)).toEqual(expect.arrayContaining(['record', 'brief', 'note', 'compile', 'run', 'verify', 'build', 'finish_recording']));
+    const props = (n: string) => Object.keys((tools.find((t) => t.name === n)!.inputSchema as any).properties);
+    expect(props('do')).toContain('outputs');
+    expect(props('finish_recording')).toEqual(expect.arrayContaining(['name', 'bundle', 'keep_session']));
+    expect(props('record')).toEqual(expect.arrayContaining(['name', 'url', 'session', 'headed']));
     // No tool takes an API key, a shell override or --force.
     for (const t of tools) {
       const props = Object.keys((t.inputSchema as { properties?: object }).properties ?? {});
@@ -73,7 +79,14 @@ describe('sitelooper MCP server', () => {
     ['peek', { selector: '#main', interactive: true }, [...S, 'peek', '--selector', '#main', '--interactive', '--json'], null],
     ['peek', {}, [...S, 'peek', '--json'], null],
     ['list_flows', {}, ['flow', 'list', '--json'], null],
-    ['check', { flow_file: 'tests/a.flow.ts', vars: { runid: 'r{n}' } }, ['check', 'tests/a.flow.ts', '--var', 'runid=r{n}', '--json', '--progress'], null],
+    ['do', { instruction: 'make one', outputs: ['order_id', 'total'] }, [...S, 'do', '--stdin', '--json', '--progress', '--output', 'order_id', '--output', 'total'], 'make one'],
+    ['record', { name: 'demo', url: 'http://app.test/', session: 'r1', headed: true }, ['--session', 'r1', '--headed', 'record', 'demo', 'http://app.test/', '--json', '--progress'], null],
+    ['record', { name: 'demo', url: 'http://app.test/' }, ['record', 'demo', 'http://app.test/', '--json', '--progress'], null],
+    ['brief', { file: 'brief.md', append: true }, ['brief', 'brief.md', '--append', '--json'], null],
+    ['note', { text: 'Save is under the menu' }, ['note', 'Save is under the menu', '--json'], null],
+    ['compile', { flow: 'demo', style: 'readable' }, ['compile', 'demo', '--style', 'readable', '--json'], null],
+    ['compile', { flow: 'demo' }, ['compile', 'demo', '--json'], null],
+    ['finish_recording', { name: 'demo', session: 't1' }, ['--session', 't1', 'stop', '--save-flow', 'demo', '--json'], null],
     ['repair_apply', { proposal_file: 'p.json' }, ['repair', 'apply', 'p.json', '--json'], null],
     ['sessions', {}, ['session', 'list', '--json'], null],
     ['stop', { session: 't1' }, ['--session', 't1', 'stop', '--json'], null],
@@ -91,6 +104,10 @@ describe('sitelooper MCP server', () => {
   }
 
   const jobCases: Array<[string, Record<string, unknown>, string[], string | null]> = [
+    ['build', { flow: 'demo', vars: { runid: 'a' }, converge: true }, ['build', 'demo', '--var', 'runid=a', '--converge', '--json', '--progress'], null],
+    ['verify', { flow_file: 'a.flow.ts', runs: 2, fixture_isolation: true, vars: { runid: 'r{n}' } }, ['verify', 'a.flow.ts', '--runs', '2', '--fixture-isolation', '--var', 'runid=r{n}', '--json', '--progress'], null],
+    ['check', { flow_file: 'tests/a.flow.ts', vars: { runid: 'r{n}' } }, ['check', 'tests/a.flow.ts', '--var', 'runid=r{n}', '--json', '--progress'], null],
+    ['run', { flow: 'demo', vars: { runid: 'x' } }, ['run', 'demo', '--var', 'runid=x', '--json', '--progress'], null],
     ['build_start', { flow: 'demo', vars: { runid: 'test-{n}', who: 'a' }, fixture_isolation: true, converge: 2 }, ['build', 'demo', '--var', 'runid=test-{n}', '--var', 'who=a', '--fixture-isolation', '--converge', '2', '--json', '--progress'], null],
     ['build_start', { flow: 'demo', converge: true }, ['build', 'demo', '--converge', '--json', '--progress'], null],
     ['build_start', { flow: 'demo', converge: false }, ['build', 'demo', '--no-converge', '--json', '--progress'], null],
@@ -134,20 +151,61 @@ describe('sitelooper MCP server', () => {
     expect(unknown.isError).toBe(true);
   });
 
-  it('save_flow stops with --save-flow, then exports the bundle under cwd', async () => {
+  it('brief with text writes a temp file and removes it afterwards; needs exactly one source', async () => {
+    const client = await connect();
+    const r = await call(client, 'brief', { text: 'The app is slow on Mondays', append: true });
+    expect(r.isError).toBeFalsy();
+    const argv = echo(r).argv;
+    expect(argv.slice(0, 1)).toEqual(['brief']);
+    expect(argv.slice(2)).toEqual(['--append', '--json']);
+    expect(fs.existsSync(argv[1])).toBe(false);
+    expect((await call(client, 'brief', {})).isError).toBe(true);
+    expect((await call(client, 'brief', { file: 'a.md', text: 'x' })).isError).toBe(true);
+  });
+
+  it('refuses invalid output names and note text that looks like an option', async () => {
+    const client = await connect();
+    expect((await call(client, 'do', { instruction: 'x', outputs: ['Bad-Key'] })).isError).toBe(true);
+    expect((await call(client, 'note', { text: '--force' })).isError).toBe(true);
+  });
+
+  it('maps exit code 5 to isError with "invalid usage"', async () => {
+    const client = await connect();
+    const r = await call(client, 'do', { instruction: 'x exit=5' });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain('exit 5 (invalid usage)');
+  });
+
+  it('finish_recording refuses keep_session without running the CLI', async () => {
+    const client = await connect();
+    const r = await call(client, 'finish_recording', { name: 'demo', keep_session: true });
+    expect(r.isError).toBe(true);
+    expect(text(r)).toContain('keep_session is not supported');
+    expect(text(r)).not.toContain('"argv"');
+    const alias = await call(client, 'save_flow', { name: 'demo', keep_session: true });
+    expect(alias.isError).toBe(true);
+  });
+
+  it('save_flow and build_start stay as aliases of finish_recording and build', async () => {
+    const client = await connect();
+    const saved = await call(client, 'save_flow', { name: 'demo' });
+    expect(echo(saved).argv).toEqual([...S, 'stop', '--save-flow', 'demo', '--json']);
+  });
+
+  it('finish_recording with a bundle stops without exporting, then exports there; save_flow is the same', async () => {
     const client = await connect();
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-mcp-'));
     try {
-      const r = await call(client, 'save_flow', { name: 'demo', session: 't1', cwd });
+      const r = await call(client, 'save_flow', { name: 'demo', session: 't1', cwd, bundle: '.sitelooper/procedures.json' });
       expect(r.isError).toBeFalsy();
       const parts = r.content.map((c) => c.text!);
       expect(parts).toHaveLength(2);
-      expect(echo({ content: [{ type: 'text', text: parts[0] }] }).argv).toEqual(['--session', 't1', 'stop', '--save-flow', 'demo', '--json']);
+      expect(echo({ content: [{ type: 'text', text: parts[0] }] }).argv).toEqual(['--session', 't1', 'stop', '--save-flow', 'demo', '--no-export', '--json']);
       const second = echo({ content: [{ type: 'text', text: parts[1] }] });
       expect(second.argv).toEqual(['flow', 'export', 'demo', '--out', path.join(cwd, '.sitelooper', 'procedures.json'), '--json']);
       expect(fs.realpathSync(second.cwd)).toBe(fs.realpathSync(cwd));
       // A failed stop does not export.
-      const failed = await call(client, 'save_flow', { name: 'exit=1', cwd });
+      const failed = await call(client, 'finish_recording', { name: 'exit=1', cwd, bundle: 'b.json' });
       expect(failed.isError).toBe(true);
       expect(failed.content).toHaveLength(1);
     } finally {
@@ -171,7 +229,7 @@ describe('sitelooper MCP server', () => {
 
   it('sets isError with the exit code meaning for exits 1-4', async () => {
     const client = await connect();
-    for (const [code, meaning] of [[1, 'agent/recording failure'], [2, 'unavailable or invalid input'], [3, 'replay did not converge'], [4, 'compiled spec or readiness failed']] as const) {
+    for (const [code, meaning] of [[1, 'agent/recording failure'], [2, 'unavailable (browser, key, Playwright or setup)'], [3, 'replay did not converge'], [4, 'compiled spec or readiness failed'], [5, 'invalid usage']] as const) {
       const r = await call(client, 'do', { instruction: `fail exit=${code}` });
       expect(r.isError).toBe(true);
       expect(text(r)).toContain(`exit ${code} (${meaning})`);
@@ -253,13 +311,14 @@ describe('sitelooper MCP server', () => {
 
     const open = await connect({ allowResetCmd: true });
     const openTools = (await open.listTools()).tools;
-    for (const n of ['build_start', 'check', 'repair_propose', 'rerecord']) {
+    for (const n of ['build', 'build_start', 'verify', 'check', 'repair_propose', 'rerecord']) {
       expect(Object.keys((openTools.find((t) => t.name === n)!.inputSchema as any).properties)).toContain('reset_cmd');
     }
     const started = await call(open, 'build_start', { flow: 'demo', reset_cmd: 'npm run db:reset' });
     const view = echo(await call(open, 'job_status', { job_id: echo(started).job_id, wait_s: 15 }));
     expect(view.result.argv).toEqual(['build', 'demo', '--reset-cmd', 'npm run db:reset', '--json', '--progress']);
-    const checked = echo(await call(open, 'check', { flow_file: 'a.flow.ts', reset_cmd: 'reset.sh' }));
+    const checkJob = echo(await call(open, 'check', { flow_file: 'a.flow.ts', reset_cmd: 'reset.sh' }));
+    const checked = (echo(await call(open, 'job_status', { job_id: checkJob.job_id, wait_s: 15 }))).result;
     expect(checked.argv).toEqual(['check', 'a.flow.ts', '--reset-cmd', 'reset.sh', '--json', '--progress']);
   });
 

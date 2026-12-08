@@ -32,6 +32,8 @@ import type { Diagnostic } from './diagnostics.js';
 import type { SpecFlow, SpecSegment, SpecStep } from './ir.js';
 import { candidateSource, knownCandidate, stringSource } from './locators.js';
 import { readableSpecHash } from './lift.js';
+import { CREDENTIAL_KEY_RE, declaredOutputTypeLines, declaredOutputsOf, declaredSourceLiteral } from './outputs.js';
+import { flowFixtureLines, flowSpecScaffold } from './fixture.js';
 
 export interface ReadableEmitOptions {
   compilerVersion: string;
@@ -1543,25 +1545,11 @@ function stepTitle(text: string, vars: readonly string[]): string {
 }
 
 /**
- * The .spec.ts written next to a --standalone flow file: the test and nothing
- * sitelooper reads (no run record, no drift attachment).
+ * The .spec.ts written next to a --standalone flow file: the same five lines as
+ * a generated file's (spec/fixture.ts); the standalone fixture keeps no run record.
  */
 export function emitStandaloneSpecFile(spec: SpecFlow, flowModule: string): string {
-  const vars = spec.vars.map((v) => `${key(v)}: process.env[${quote(envName(v))}] ?? ''`).join(', ');
-  return [
-    "import { test } from '@playwright/test';",
-    `import { runFlow, BUDGET_MS, RECORDED_USE } from ${quote(`./${flowModule}`)};`,
-    '',
-    'test.use(RECORDED_USE);',
-    '',
-    `test(${quote(spec.name)}, async ({ page }) => {`,
-    '  test.setTimeout(BUDGET_MS);',
-    `  const outputs = await runFlow(page, { ${vars} });`,
-    '  // Add your own assertions here. `outputs` holds the values the steps pass on, keyed "<step>.<name>".',
-    '  void outputs;',
-    '});',
-    '',
-  ].join('\n');
+  return flowSpecScaffold(spec.name, flowModule);
 }
 
 // --- the file ------------------------------------------------------------------------
@@ -1580,6 +1568,8 @@ export function emitReadableFlowFile(spec: SpecFlow, o: ReadableEmitOptions): Re
     standalone: Boolean(o.standalone),
   };
   const envNames = requiredEnvNames(spec);
+  const declared = declaredOutputsOf(spec);
+  const scrubbing = envNames.length > 0 || spec.steps.some((st) => st.outputs.some((o) => CREDENTIAL_KEY_RE.test(o)) || st.segments.some((seg) => seg.steps.some((x) => x.label !== undefined && CREDENTIAL_KEY_RE.test(x.label))));
   const taken = new Set<string>();
   const steps = spec.steps.map((st) => emitFlowStep(file, st, functionName(st.id, taken)));
   const assertIds = spec.steps.filter((st) => st.kind === 'assert' || st.segments.some((seg) => seg.assert)).map((st) => st.id);
@@ -1629,9 +1619,11 @@ export function emitReadableFlowFile(spec: SpecFlow, o: ReadableEmitOptions): Re
     '',
     `export type Vars = ${spec.vars.length ? `{ ${spec.vars.map((v) => `${key(v)}: string`).join('; ')} }` : 'Record<string, never>'};`,
     `export type Env = ${envNames.length ? 'Record<(typeof requiredEnvNames)[number], string>' : 'Record<string, never>'};`,
-    '/** Values the steps publish, keyed "<stepId>.<output>". */',
-    'export type Outputs = Record<string, string>;',
-    `export interface StepContext { vars: Vars; env: Env; outputs: Outputs${file.followsPages ? '; page?: Page' : ''} }`,
+    // Declared outputs (`do --output`): the public Outputs carry only those, unprefixed (spec/outputs.ts).
+    ...(declared.length
+      ? ['/** Values the steps publish, keyed "<stepId>.<output>": what steps hand each other. */', 'export type StepOutputs = Record<string, string>;', ...declaredOutputTypeLines(declared)]
+      : ['/** Values the steps publish, keyed "<stepId>.<output>". */', 'export type Outputs = Record<string, string>;']),
+    `export interface StepContext { vars: Vars; env: Env; outputs: ${declared.length ? 'StepOutputs' : 'Outputs'}${file.followsPages ? '; page?: Page' : ''} }`,
     ...(standalone
       ? ['export interface RunOptions { startUrl?: string }']
       : [
@@ -1672,12 +1664,38 @@ export function emitReadableFlowFile(spec: SpecFlow, o: ReadableEmitOptions): Re
     // check.ts and readiness count the steps that ran by this line.
     if (!standalone) out.push(`  console.log(${quote(`[sitelooper step] ${st.id}`)});`);
   }
-  out.push('  return ctx.outputs;', '}', '');
+  // A credential never leaves the run as an output (spec/outputs.ts): a key that names one, or a
+  // value equal to an environment input this flow reads.
+  if (scrubbing) {
+    out.push(
+      '  const secrets = new Set<string>(Object.values(ctx.env).map((v) => String(v).trim()).filter(Boolean));',
+      `  for (const key of Object.keys(ctx.outputs)) if (${CREDENTIAL_KEY_RE.toString()}.test(key.slice(key.indexOf('.') + 1)) || secrets.has(ctx.outputs[key].trim())) delete ctx.outputs[key];`,
+    );
+  }
+  if (declared.length) {
+    out.push(
+      `  const declared = ${declaredSourceLiteral(declared)};`,
+      '  const from = new Set<string>(Object.values(declared));',
+      '  const outputs: Outputs = { observed: {} };',
+      '  for (const [key, source] of Object.entries(declared)) if (ctx.outputs[source] !== undefined) outputs[key as keyof typeof declared] = ctx.outputs[source];',
+      '  for (const [key, value] of Object.entries(ctx.outputs)) if (!from.has(key)) outputs.observed[key] = value;',
+      '  return outputs;',
+      '}',
+      '',
+    );
+  } else out.push('  return ctx.outputs;', '}', '');
   out.push('export const steps = {', ...steps.map((st) => `  ${quote(st.id)}: ${st.fn},`), '};');
+  // The Playwright fixture (item 5a, spec/fixture.ts), self-contained. Above the first `@step`
+  // marker like the helpers: a frame in it (the run() that called runFlow) must not be anchored
+  // to the last step by check.ts, which walks on to the spec's frame instead.
+  out.push('', ...flowFixtureLines({ vars: spec.vars, useKeys: Object.keys(use), runRecord: !standalone }));
   // Helpers sit above the first `@step` marker: a stack frame inside one then has no marker above it,
   // and check.ts walks on to the caller's frame, the step line that called it.
   for (const name of ['need', 'visit', 'pick', 'escapeRe', 'totp'] as const) {
-    if (file.helpers.has(name)) out.push('', ...(name === 'pick' && !file.typedPick ? PLAIN_PICK : name === 'need' && standalone ? PLAIN_NEED : HELPERS[name]));
+    if (!file.helpers.has(name)) continue;
+    const helper = name === 'pick' && !file.typedPick ? PLAIN_PICK : name === 'need' && standalone ? PLAIN_NEED : HELPERS[name];
+    // A flow with declared outputs hands its steps the step-keyed map (StepOutputs), not the public Outputs.
+    out.push('', ...(declared.length ? helper.map((l) => l.replace('outputs: Outputs', 'outputs: StepOutputs')) : helper));
   }
 
   for (const st of steps) {

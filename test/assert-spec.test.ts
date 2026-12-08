@@ -484,7 +484,7 @@ describe('assert: the artifact throws the shared failure on a miss', () => {
       path.join(dir, 'pw-shim.mjs'),
       [
         'const fail = (message) => { throw new Error(message); };',
-        'export const test = { step: async (_name, fn) => await fn() };',
+        'export const test = { step: async (_name, fn) => await fn(), extend: () => ({}) };',
         'export const expect = Object.assign(',
         '  (target) => ({',
         "    toBeVisible: async () => { if (!(await target.isVisible())) fail('expect(locator).toBeVisible() failed'); },",
