@@ -31,6 +31,7 @@ describe('project config', () => {
       negativeSpec: 'test/fault.spec.ts',
       outputDir: 'test/generated',
       snapshotFile: '.sitelooper/demo.bundle.json',
+      bundleDir: 'e2e/bundles',
       style: 'readable',
     }));
 
@@ -48,6 +49,7 @@ describe('project config', () => {
       negativeSpec: path.join(root, 'test/fault.spec.ts'),
       outputDir: path.join(root, 'test/generated'),
       snapshotFile: path.join(root, '.sitelooper/demo.bundle.json'),
+      bundleDir: path.join(root, 'e2e/bundles'),
       style: 'readable',
     });
   });
@@ -63,9 +65,16 @@ describe('project config', () => {
       verificationRuns: 3,
       outputDir: path.join(root, 'tests/sitelooper'),
       snapshotFile: path.join(root, '.sitelooper/procedures.json'),
+      bundleDir: path.join(root, '.sitelooper/flows'),
       // The readable style is opt-in in this release.
       style: 'runtime',
     });
+  });
+
+  it('rejects a bundleDir that is not a non-empty string', () => {
+    const root = project();
+    fs.writeFileSync(path.join(root, 'sitelooper.config.json'), JSON.stringify({ bundleDir: '' }));
+    expect(() => loadProjectConfig(root)).toThrow(/bundleDir must be a non-empty string/);
   });
 
   it('rejects a style that is neither readable nor runtime', () => {

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadFlowFile, saveFlow, type Flow } from '../skills/flow.js';
 import { SkillStore, skillsDir as globalSkillsDir, type Skill } from '../skills/store.js';
-import { compilerProvenance, exportFlowBundle, isFlowBundle, loadFlowBundle } from './bundle.js';
+import { compilerProvenance, exportFlowBundle, isFlowBundle, loadFlowBundle, locateFlow, type FlowLookup } from './bundle.js';
 import { emitFlowFile } from './emit.js';
 import { carryFactSnapshot, carryFingerprints, carryRecipeSnapshot, flowToSpec, type SpecFlow } from './ir.js';
 import { ComponentStore } from '../skills/components.js';
@@ -75,7 +75,7 @@ function fromCompiled(file: string): RerecordInput | null {
  * Throws when the file is readable but its recording cannot be found, rather
  * than falling through to "not a flow": the file says what it is.
  */
-function fromReadable(file: string, snapshotFile?: string): RerecordInput | null {
+function fromReadable(file: string, lookup: FlowLookup): RerecordInput | null {
   let source: string;
   try {
     source = fs.readFileSync(file, 'utf8');
@@ -83,7 +83,7 @@ function fromReadable(file: string, snapshotFile?: string): RerecordInput | null
     return null;
   }
   if (!isReadableFlowFile(source)) return null;
-  const target = readableTarget(file, { snapshotFile });
+  const target = readableTarget(file, lookup);
   const readable = { flowFile: path.resolve(file) };
   if (target.bundleFile) {
     const bundle = fromBundle(target.bundleFile);
@@ -95,10 +95,15 @@ function fromReadable(file: string, snapshotFile?: string): RerecordInput | null
   return { flow: loaded.flow, file: path.resolve(loaded.file), kind: 'flow', readable };
 }
 
-/** Resolve every artifact diagnostics may name back into the replayable Flow shape. */
-export function resolveRerecordInput(nameOrPath: string, snapshotFile?: string): RerecordInput {
+/**
+ * Resolve every artifact diagnostics may name back into the replayable Flow shape.
+ * `lookup` is the project's bundle dir and legacy snapshot (a bare string is the
+ * snapshot, as before); a name is looked up in locateFlow's order.
+ */
+export function resolveRerecordInput(nameOrPath: string, lookupIn?: string | FlowLookup): RerecordInput {
+  const lookup: FlowLookup = typeof lookupIn === 'string' ? { snapshotFile: lookupIn } : (lookupIn ?? {});
   if (fs.existsSync(nameOrPath)) {
-    const readable = fromReadable(nameOrPath, snapshotFile);
+    const readable = fromReadable(nameOrPath, lookup);
     if (readable) return readable;
     const bundle = fromBundle(nameOrPath);
     if (bundle) return bundle;
@@ -113,12 +118,10 @@ export function resolveRerecordInput(nameOrPath: string, snapshotFile?: string):
     throw new Error(`${JSON.stringify(nameOrPath)} is not a flow JSON, procedure snapshot, or generated .flow.ts`);
   }
 
-  if (snapshotFile && fs.existsSync(snapshotFile)) {
-    const bundle = loadFlowBundle(snapshotFile);
-    const requested = path.basename(nameOrPath, path.extname(nameOrPath));
-    if (bundle.flow.name === nameOrPath || bundle.flow.name === requested) {
-      return { flow: bundle.flow, file: path.resolve(snapshotFile), kind: 'bundle', skills: bundle.skills };
-    }
+  const located = locateFlow(nameOrPath, lookup);
+  if (located.bundleFile) {
+    const bundle = loadFlowBundle(located.bundleFile);
+    return { flow: bundle.flow, file: located.bundleFile, kind: 'bundle', skills: bundle.skills };
   }
 
   const loaded = loadFlowFile(nameOrPath);
@@ -218,7 +221,7 @@ export function persistRerecordInput(
  */
 export function recompileAfterRerecord(
   input: RerecordInput,
-  o: { style?: SpecStyle; outDir?: string; snapshotFile?: string },
+  o: { style?: SpecStyle; outDir?: string } & FlowLookup,
 ): CompileResult | null {
   const source = input.kind === 'compiled' ? null : input.file;
   if (!source) return null;
@@ -226,5 +229,5 @@ export function recompileAfterRerecord(
     return compileFlow(source, { outDir: path.dirname(input.readable.flowFile), style: o.style ?? 'readable' });
   }
   if (!o.style) return null;
-  return compileFlow(source, { outDir: o.outDir, style: o.style, snapshotFile: o.snapshotFile });
+  return compileFlow(source, { outDir: o.outDir, style: o.style, snapshotFile: o.snapshotFile, bundleDir: o.bundleDir });
 }

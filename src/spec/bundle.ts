@@ -141,3 +141,70 @@ export function exportFlowBundle(
   fs.renameSync(tmp, file);
   return { file, bundle, missingSkills: missing };
 }
+
+/** Where a project keeps its bundles, and the legacy single-bundle snapshot. */
+export interface FlowLookup {
+  /** `<bundleDir>/<name>.json` holds flow `<name>` (project config `bundleDir`). */
+  bundleDir?: string;
+  /** The legacy procedure snapshot: used only when it holds the flow asked for. */
+  snapshotFile?: string;
+}
+
+/** Where a flow's recording was found, and which procedure store goes with it. */
+export interface LocatedFlow {
+  /** What to load: the path given, a bundle file, or the flow name for the user store. */
+  target: string;
+  /** The bundle the flow and its procedures come from (absolute), or null for a flow file / the user store. */
+  bundleFile: string | null;
+  via: 'path' | 'bundle-dir' | 'snapshot' | 'store';
+}
+
+/** The file name a flow name maps to (the flows dir uses the same rule). */
+export function flowFileName(name: string): string {
+  return `${name.replace(/[^A-Za-z0-9._-]+/g, '_') || 'flow'}.json`;
+}
+
+/** `<bundleDir>/<name>.json`, absolute. */
+export function bundleFileFor(bundleDir: string, name: string): string {
+  return path.resolve(bundleDir, flowFileName(name));
+}
+
+function readsAsBundle(file: string): FlowBundle | null {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
+    return isFlowBundle(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Find the recording a `<flow-or-bundle>` argument names, in the one order
+ * every command uses: an existing path; then `<bundleDir>/<name>.json`; then
+ * the legacy snapshot when (and only when) the flow it holds has that name;
+ * then the user store. The procedures always come from where the flow came
+ * from: a bundle's own, or the user store for a flow found there, never a
+ * bundle holding some other flow.
+ *
+ * `asName` skips the path check: a readable file's source line names a flow,
+ * not a path relative to the cwd.
+ */
+export function locateFlow(nameOrPath: string, o: FlowLookup & { asName?: boolean } = {}): LocatedFlow {
+  if (!o.asName && fs.existsSync(nameOrPath)) {
+    return { target: nameOrPath, bundleFile: readsAsBundle(nameOrPath) ? path.resolve(nameOrPath) : null, via: 'path' };
+  }
+  const isName = !/[\/]/.test(nameOrPath);
+  if (o.bundleDir && isName) {
+    const candidate = bundleFileFor(o.bundleDir, nameOrPath.replace(/\.json$/i, ''));
+    if (fs.existsSync(candidate)) return { target: candidate, bundleFile: candidate, via: 'bundle-dir' };
+  }
+  if (o.snapshotFile && fs.existsSync(o.snapshotFile)) {
+    const held = readsAsBundle(o.snapshotFile)?.flow.name;
+    const requested = path.basename(nameOrPath, path.extname(nameOrPath));
+    if (held !== undefined && (held === nameOrPath || held === requested)) {
+      const snapshot = path.resolve(o.snapshotFile);
+      return { target: snapshot, bundleFile: snapshot, via: 'snapshot' };
+    }
+  }
+  return { target: nameOrPath, bundleFile: null, via: 'store' };
+}

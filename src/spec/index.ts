@@ -16,8 +16,10 @@ import {
   exportFlowBundle,
   isFlowBundle,
   loadFlowBundle,
+  locateFlow,
   type CompilerProvenance,
   type FlowBundle,
+  type FlowLookup,
 } from './bundle.js';
 
 export type { SpecFlow, SpecSegment, SpecStep } from './ir.js';
@@ -27,8 +29,8 @@ export { flowToSpec } from './ir.js';
 export { formatDiagnostic, diagnosticLine, hasError } from './diagnostics.js';
 export { flowFileStyle, isReadableFlowFile, readableSource, readableSpecHash } from './lift.js';
 export type { FlowFileStyle, ReadableSource } from './lift.js';
-export { BundleSkillStore, compilerProvenance, exportFlowBundle, isFlowBundle, loadFlowBundle } from './bundle.js';
-export type { CompilerProvenance, ExportFlowBundleResult, FlowBundle } from './bundle.js';
+export { BundleSkillStore, bundleFileFor, compilerProvenance, exportFlowBundle, isFlowBundle, loadFlowBundle, locateFlow } from './bundle.js';
+export type { CompilerProvenance, ExportFlowBundleResult, FlowBundle, FlowLookup, LocatedFlow } from './bundle.js';
 
 /** Filename-safe form of a flow name; the same rule flow.ts uses for its own files. */
 function safeName(name: string): string {
@@ -205,32 +207,24 @@ export interface RecordedSpec {
  */
 export function recordedSpec(
   flowNameOrPath: string,
-  o: { store?: SkillStore; snapshotFile?: string; components?: ComponentStore } = {},
+  o: { store?: SkillStore; components?: ComponentStore } & FlowLookup = {},
 ): RecordedSpec {
-  let bundle: FlowBundle | undefined;
-  if (fs.existsSync(flowNameOrPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(flowNameOrPath, 'utf8')) as unknown;
-      if (isFlowBundle(parsed)) bundle = parsed;
-    } catch {
-      // The normal flow loader below owns errors for ordinary flow files.
-    }
-  }
-  const bundleFromPath = Boolean(bundle);
-  const found = bundle ? { flow: bundle.flow, file: flowNameOrPath } : loadFlowFile(flowNameOrPath);
-  const snapshot = bundle ?? (o.snapshotFile ? loadFlowBundle(o.snapshotFile) : undefined);
-  if (!fs.existsSync(flowNameOrPath) && snapshot && snapshot.flow.name === flowNameOrPath) {
-    bundle = snapshot;
-  }
-  const source = bundle ? { flow: bundle.flow, file: fs.existsSync(flowNameOrPath) ? flowNameOrPath : o.snapshotFile! } : found;
-  if (!source) throw new Error(`no flow named ${JSON.stringify(flowNameOrPath)} (looked in the flows dir, as a path, and in the procedure snapshot)`);
+  // One lookup order for every command (locateFlow). The procedures come from
+  // where the flow came from: a bundle's own, else the user store. A legacy
+  // snapshot holding a DIFFERENT flow is never the store for this one (it used
+  // to be, whenever the snapshot file existed, and building flow B while the
+  // snapshot held flow A lost every one of B's procedures).
+  const located = locateFlow(flowNameOrPath, { bundleDir: o.bundleDir, snapshotFile: o.snapshotFile });
+  const bundle = located.bundleFile ? loadFlowBundle(located.bundleFile) : undefined;
+  const source = bundle ? { flow: bundle.flow, file: located.via === 'path' ? flowNameOrPath : located.target } : loadFlowFile(located.target);
+  if (!source) throw new Error(`no flow named ${JSON.stringify(flowNameOrPath)} (looked as a path, in the project bundle dir, in the procedure snapshot, and in the flows dir)`);
   const { flow, file } = source;
-  const store = o.store ?? (snapshot ? new BundleSkillStore(snapshot) : new SkillStore());
+  const store = o.store ?? (bundle ? new BundleSkillStore(bundle) : new SkillStore());
   const { spec: recorded, warnings, diagnostics } = flowToSpec(flow, store, { flowFile: file, components: o.components ?? new ComponentStore() });
   const spec = withCredentialMarkers(recorded, diagnostics);
   // The bundle a readable file names on its source line: the file the
   // procedures came from, when they came from one.
-  const bundleFile = o.store ? null : bundleFromPath ? path.resolve(flowNameOrPath) : snapshot && o.snapshotFile ? path.resolve(o.snapshotFile) : null;
+  const bundleFile = o.store ? null : located.bundleFile;
   return { spec, warnings, diagnostics, bundleFile };
 }
 
@@ -250,28 +244,20 @@ export interface ReadableTarget {
  * names (relative to the file), else the project snapshot when it holds that
  * flow, else the flow of that name in the user-level store.
  */
-export function readableTarget(file: string, o: { snapshotFile?: string } = {}): ReadableTarget {
+export function readableTarget(file: string, o: FlowLookup = {}): ReadableTarget {
   const meta = readableSource(fs.readFileSync(file, 'utf8'));
   if (meta.bundle) {
     const named = path.resolve(path.dirname(path.resolve(file)), meta.bundle);
     if (fs.existsSync(named)) return { flow: meta.flow, target: named, bundleFile: named, specHash: meta.specHash };
   }
-  if (o.snapshotFile && fs.existsSync(o.snapshotFile)) {
-    let holds = false;
-    try {
-      holds = loadFlowBundle(o.snapshotFile).flow.name === meta.flow;
-    } catch {
-      // An unreadable snapshot is not this file's recording; the user store is next.
-    }
-    if (holds) {
-      const snapshot = path.resolve(o.snapshotFile);
-      return { flow: meta.flow, target: snapshot, bundleFile: snapshot, specHash: meta.specHash };
-    }
-  }
+  // Then the project's lookup order for the flow's name: its bundle in the
+  // bundle dir, the legacy snapshot when it holds that flow, the user store.
+  const located = locateFlow(meta.flow, { bundleDir: o.bundleDir, snapshotFile: o.snapshotFile, asName: true });
+  if (located.bundleFile) return { flow: meta.flow, target: located.bundleFile, bundleFile: located.bundleFile, specHash: meta.specHash };
   if (loadFlowFile(meta.flow)) return { flow: meta.flow, target: meta.flow, bundleFile: null, specHash: meta.specHash };
   throw new LiftError(
     `cannot find the recording of flow "${meta.flow}" behind ${file}: ` +
-      `${meta.bundle ? `its bundle ${meta.bundle} is missing, ` : ''}the project snapshot does not hold it, and the user store has no flow of that name`,
+      `${meta.bundle ? `its bundle ${meta.bundle} is missing, ` : ''}the project bundle dir and snapshot do not hold it, and the user store has no flow of that name`,
   );
 }
 
@@ -285,7 +271,7 @@ export function readableTarget(file: string, o: { snapshotFile?: string } = {}):
  */
 export function liftReadableFlowFile(
   file: string,
-  o: { snapshotFile?: string; store?: SkillStore; components?: ComponentStore } = {},
+  o: { store?: SkillStore; components?: ComponentStore } & FlowLookup = {},
 ): { spec: SpecFlow; warnings: string[]; target: ReadableTarget } {
   const target = readableTarget(file, o);
   const built = recordedSpec(target.target, { store: o.store, components: o.components });
@@ -325,8 +311,10 @@ export function compileFlow(
   flowNameOrPath: string,
   o: {
     store?: SkillStore;
-    /** A portable bundle to use instead of the user-level procedure store. */
+    /** The legacy procedure snapshot: used when it holds the flow asked for (locateFlow). */
     snapshotFile?: string;
+    /** The project bundle dir: `<bundleDir>/<name>.json` holds flow `<name>` (locateFlow). */
+    bundleDir?: string;
     outDir?: string;
     tier?: 'plain';
     /** Permit compilation despite a `demoted-pin` or `unproven-pin` error. Does not overwrite user code. */
@@ -355,11 +343,11 @@ export function compileFlow(
   // compiling it again compiles that recording, next to the file.
   let outDir = o.outDir;
   if (/\.ts$/.test(flowNameOrPath) && existingStyle(flowNameOrPath) === 'readable') {
-    const target = readableTarget(flowNameOrPath, { snapshotFile: o.snapshotFile });
+    const target = readableTarget(flowNameOrPath, { snapshotFile: o.snapshotFile, bundleDir: o.bundleDir });
     outDir ??= path.dirname(flowNameOrPath);
     flowNameOrPath = target.target;
   }
-  const { spec, warnings, diagnostics, bundleFile } = recordedSpec(flowNameOrPath, { store: o.store, snapshotFile: o.snapshotFile, components: o.components });
+  const { spec, warnings, diagnostics, bundleFile } = recordedSpec(flowNameOrPath, { store: o.store, snapshotFile: o.snapshotFile, bundleDir: o.bundleDir, components: o.components });
   const base = safeName(spec.name);
   outDir ??= '.';
   const flowFile = path.join(outDir, `${base}.flow.ts`);
