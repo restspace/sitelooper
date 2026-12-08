@@ -17,7 +17,7 @@ import type { BrowserSession } from '../src/daemon/browser.js';
 import type { RecordedEntry } from '../src/daemon/recorder.js';
 import { SessionState } from '../src/daemon/state.js';
 import { SessionDeclarations, declaredKeyProblem, isUsageError, missingDeclared, parseDeclaredOutputs } from '../src/shared/declared-outputs.js';
-import { buildFlow, type Flow } from '../src/skills/flow.js';
+import { buildFlow, pruneUnsourcedOutputs, type Flow } from '../src/skills/flow.js';
 import { withoutDeclaredRenames, type RelabelPlan } from '../src/skills/relabel.js';
 import { SkillStore, type Skill, type SkillStep } from '../src/skills/store.js';
 import { rebaseRecordedOrigin, relativeToOrigin } from '../src/spec/emit-origin.js';
@@ -165,6 +165,23 @@ describe('do --output: recorded on the flow step, never relabelled', () => {
     expect(flow.steps[0].outputs).toEqual(['ticket_ref', 'h1']);
     expect(flow.steps[1].declaredOutputs).toBeUndefined();
     expect(flow.steps[1].instruction).toContain('{{01-');
+  });
+
+  it('export-time pruning never drops a declared output, even one no replay publishes', () => {
+    const flow: Flow = {
+      name: 'f',
+      origin: ORIGIN,
+      startUrl: `${ORIGIN}/`,
+      vars: [],
+      provenance: { session: 's', created: '2026-12-08T00:00:00Z' },
+      steps: [
+        { id: '01-create', instruction: 'create a ticket', skill: 's_create', outputs: ['ticket_ref', 'total'], declaredOutputs: ['ticket_ref'], recorded: { ticket_ref: 'RD-1', total: '125.00' } },
+      ],
+    };
+    // the pinned procedure publishes neither value
+    const { flow: pruned, dropped } = pruneUnsourcedOutputs(flow, () => []);
+    expect(pruned.steps[0].outputs).toEqual(['ticket_ref']);
+    expect(dropped).toEqual([{ stepId: '01-create', outputs: ['total'] }]);
   });
 
   it('drops a rename of a declared key, or onto one, and keeps the rest', () => {
