@@ -14,7 +14,7 @@ import { emitFlowFile } from '../src/spec/emit.js';
 import { DATA_HEADER, DATA_SPECIFIER_PLACEHOLDER, RUNTIME_DIR, RUNTIME_HEADER, type FlowFileSet } from '../src/spec/emit-split.js';
 import { dataFileOf, flowSetEvidenceHash, flowSetFiles, importedFiles, isSplitFlowSource, pruneRuntimes, readFlowSource, writeFlowSet } from '../src/spec/flow-set.js';
 import { LiftError, flowFileStyle, isOwnedFlowFile, liftFlowFile } from '../src/spec/lift.js';
-import { applyProposal, saveProposal, sourceHash, stageProposal } from '../src/spec/proposal.js';
+import { applyProposal, clearStaleProposal, defaultProposalFile, saveProposal, sourceHash, stageProposal } from '../src/spec/proposal.js';
 import { artifactHash } from '../src/spec/readiness.js';
 import type { SpecCheckResult } from '../src/spec/check.js';
 import type { SpecFlow, SpecStep } from '../src/spec/ir.js';
@@ -264,6 +264,33 @@ describe('repair proposals stage and apply the whole set', () => {
     fs.appendFileSync(changed, '\n// changed');
     expect(() => applyProposal(file)).toThrow(/changed/);
     expect(fs.readFileSync(dataFileOf(target), 'utf8')).toContain('{"n": 1}');
+  });
+
+  it('apply removes the staged candidate pair (flow and data); the shared runtime stays, in use', () => {
+    const { file, staged } = propose();
+    applyProposal(file);
+    expect(fs.existsSync(staged.flowFile)).toBe(false);
+    expect(fs.existsSync(dataFileOf(staged.flowFile))).toBe(false);
+    expect(fs.existsSync(path.join(dir, RUNTIME_DIR, runtimeName))).toBe(true);
+    expect(fs.readdirSync(dir).filter((n) => /\.proposal-[0-9a-f]{8}\.flow\./.test(n))).toEqual([]);
+    // ...and the applied proposal is stale: the next repair clears it at the default path.
+    const fallback = defaultProposalFile(target);
+    fs.renameSync(file, fallback);
+    expect(clearStaleProposal(fallback)).toBe('cleared');
+    expect(fs.existsSync(fallback)).toBe(false);
+  });
+
+  it('a stale proposal that was never applied is cleared with its staged pair', () => {
+    const { file, staged } = propose();
+    const fallback = defaultProposalFile(target);
+    fs.renameSync(file, fallback);
+    expect(clearStaleProposal(fallback)).toBe('pending');
+    // The target moves on (a recompile): the proposal no longer applies.
+    writeFlowSet(target, setOf(3));
+    expect(clearStaleProposal(fallback)).toBe('cleared');
+    expect(fs.existsSync(staged.flowFile)).toBe(false);
+    expect(fs.existsSync(dataFileOf(staged.flowFile))).toBe(false);
+    expect(fs.existsSync(fallback)).toBe(false);
   });
 
   it('turns an 0.8 single-file target into the set on apply', () => {

@@ -61,6 +61,13 @@
   carries the candidate bundle (`recording`). `repair apply` checks that neither file changed and
   writes the bundle, then the flow file. A readable file compiled from the user store (no bundle)
   is refused with the commands that export one.
+- A spec check (`check --spec`, `--ready`, every `repair` proposal) no longer leaves a
+  `.sitelooper-check-*` directory in the test directory. Its report, log, traces and generated config
+  live in `sitelooper-check-*` in the system temp dir; a pass removes it, a failure keeps it and
+  prints `workspace:` and each kept `trace:` path (result fields `workspace` and `traces`). An
+  isolated check's copies still sit beside the flow file while it runs and are always removed.
+- `repair apply` removes the staged candidate pair (`<name>.proposal-<id>.flow.ts` and its
+  `.flow.data.ts`) once the target holds it; the next repair clears the applied proposal file.
 
 ### dx-f
 - MCP: new tools `record`, `brief` (file or text), `note`, `compile` (with `style`), `run`, `verify`;
