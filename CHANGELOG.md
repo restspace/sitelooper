@@ -2,105 +2,34 @@
 
 ## Unreleased
 
-### dx-a2
-- `sitelooper do --output <key>` (repeatable, or `--output a,b`) declares stable output names. The
-  agent is told to report exactly those keys, a report that leaves one out is asked once and then
-  fails the `do` (status `failure`, naming the key), and the flow step records `declaredOutputs`.
-  The post-session relabel pass never renames a declared key. Keys must match `^[a-z][a-z0-9_]*$`,
-  must not name a credential, and must be unique within a session: anything else exits 5
-  (`invalid-usage`), checked before a daemon starts. `fail()` gained code 5.
-- Compile: when a flow declares outputs, the typed `Outputs` / `OutputKey` hold only the declared
-  keys, unprefixed, and every other value goes to `observed` (`Record<string, string | undefined>`,
-  keyed `<stepId>.<output>`). Steps pass the step-keyed map as `StepOutputs`; `publicOutputs(run)`
-  builds the public object. Both styles. A flow with no declarations keeps today's typing.
-- Credentials never become outputs, observed values or `SITELOOPER_SPEC_OUTPUTS` entries: keys
-  matching `pass(word)?|secret|token|otp|totp|api[_-]?key|credential` and values equal to a
-  credential marker or a credential variable are dropped at compile time, and the generated file
-  removes them at run time (`credentialFree`, values equal to the resolved environment inputs).
-- Runtime-style specs stop pinning the recorded origin: recorded URLs on the recording's origin
-  (gotos, URL checks, preconditions, `stayOnOrigin`, probes, url-valued params) are read against
-  `RUN_ORIGIN`, set from the URL the run starts on (`SITELOOPER_TARGET_URL`, else Playwright
-  `baseURL`, else `RECORDED_ORIGIN`). URLs on other origins stay absolute; the FLOW data is unchanged.
-  `RUN_ORIGIN` stays in each flow file; the shared runtime holds nothing per-flow.
-- Export never prunes a declared output, even one no replay can publish.
-- `repair` and `rerecord` keep declared outputs: lowering a compiled flow for replay (specToFlow)
-  dropped `declaredOutputs`, so a repair candidate typed and returned its outputs the undeclared way
-  and a spec reading `outputs.<key>` failed its check.
-- A re-recorded step keeps its declared outputs without `--output` again: `rerecord`, build's
-  convergence re-records and omitted-work recovery, and both repair loops unpin the step with its
-  `declaredOutputs`, and the daemon's recovery of a step that declares outputs is held to them like
-  `do --output` (told the keys, asked once, the step fails without them).
-- Split layout: `credentialFree`, `need`, `shownOr` and `needShown` take the outputs map
-  (`Record<string, string | undefined>`), so flows with and without declared outputs share one
-  `_sitelooper/runtime-<hash8>.ts`. The `flow` fixture's `run()` returns the public `Outputs`
-  (declared keys plus `observed`) for a flow that declares outputs.
+## 0.9.0 (2026-12-08)
 
-### dx-a1
-- New `.spec.ts` scaffold, both styles and `--standalone`: five lines,
-  `import { test, expect } from './<name>.flow'` and `test('<name>', async ({ flow }) => { const outputs = await flow.run(); })`.
-  The flow module now ends with a Playwright `test` extended with a `flow` fixture, and re-exports
-  `expect`. The fixture sets the test timeout to `BUDGET_MS`, applies the recorded browser as
-  fixture defaults (a `test.use` in the spec still overrides them; the project config's `use` does
-  not), attaches `sitelooper-drift` after the test, and exposes `flow.run(vars?, options?)`,
-  `flow.drift`, `flow.warnings`, `flow.echoed` and `flow.steps`. A `--standalone` file's fixture
-  keeps no run record and attaches nothing. Every earlier export (`createFlowRun`, `runFlow`,
-  `steps`, `BUDGET_MS`, `RECORDED_USE`, `Vars`, `Outputs`, ...) stays, so a 0.8 scaffold keeps
-  compiling and passing. Existing `.spec.ts` files are not rewritten.
-- A flow input whose environment variable is unset or empty no longer fails the run: the fixture
-  uses `process.env.RUNID || freshVar('runid')`, where `freshVar` returns `ci`, the time in base 36
-  and a random suffix (letters and digits only). An input set to only whitespace still fails with
-  "missing required flow input". The new exports are `freshVar`, `varsFromEnv` and `FlowFixture`.
-  `build`, `check` and readiness pass explicit values as before.
-- `repair <name.flow.ts>` always proposes: it stages the candidate beside the file, checks it under
-  plain Playwright and writes `<name>.repair.json` beside the flow file (`--propose <file>` picks
-  the path), then prints `review it, then run: sitelooper repair apply <file>`. The flow file is
-  never written by `repair` itself. An applied or stale proposal at the default path is replaced;
-  an unapplied one is refused (exit 2).
-- `repair --out`, `--dry-run` and `--no-check-spec` are removed: refused with exit 5 and a message
-  naming `repair --propose` and `repair apply`. `fail()` gains exit code 5 (JSON error code
-  `invalid-usage`, outcome `invalid`); `repair` with no file and `repair apply` with no proposal
-  are now exit 5 too.
-- `repair` on a readable flow file now proposes as well: the converge loop runs as before, then
-  the flow file and its bundle are put back, the candidate is staged and checked, and the proposal
-  carries the candidate bundle (`recording`). `repair apply` checks that neither file changed and
-  writes the bundle, then the flow file. A readable file compiled from the user store (no bundle)
-  is refused with the commands that export one.
-- A spec check (`check --spec`, `--ready`, every `repair` proposal) no longer leaves a
-  `.sitelooper-check-*` directory in the test directory. Its report, log, traces and generated config
-  live in `sitelooper-check-*` in the system temp dir; a pass removes it, a failure keeps it and
-  prints `workspace:` and each kept `trace:` path (result fields `workspace` and `traces`). An
-  isolated check's copies still sit beside the flow file while it runs and are always removed.
-- `repair apply` removes the staged candidate pair (`<name>.proposal-<id>.flow.ts` and its
-  `.flow.data.ts`) once the target holds it; the next repair clears the applied proposal file.
+### Upgrading from 0.8
+- New specs are scaffolded as five lines using the `flow` fixture. Specs scaffolded by 0.8 keep
+  compiling and passing.
+- A runtime-style flow now compiles to three files: `<name>.flow.ts`, `<name>.flow.data.ts` and
+  `_sitelooper/runtime-<hash>.ts`. Commit all three, and recompile to get the layout. A 0.8
+  single-file `.flow.ts` still lifts, checks and repairs.
+- A declared var whose environment variable is unset now gets a fresh value. The `{{env:}}`
+  variables are still required.
+- `repair` always writes a proposal, `<name>.repair.json`, and `repair apply` applies it. `--out`,
+  `--dry-run` and `--no-check-spec` are removed and exit 5.
+- New exit code 5 means invalid usage. Several errors that exited 2 now exit 5. Exit 2 now means
+  only "unavailable".
+- A bare generic key (`SITELOOPER_API_KEY` or config `apiKey`) now selects `openrouter`. Set
+  `SITELOOPER_PROVIDER=zhipu` for the old behaviour.
+- `skills` is now `procedures` (alias kept). `check --ready` is also `verify`. `script` and
+  `skills repair` moved under `debug` (aliases kept).
+- Each flow has one bundle, `.sitelooper/flows/<name>.json` (config `bundleDir`). Inside a project,
+  `save` and `stop --save-flow` export there. The legacy `snapshotFile` is still read.
+- Config `isolation` and object-valued `vars` are the new forms. The legacy keys still work.
+- Runtime specs no longer pin the recorded origin.
+- MCP: `build_start` and `save_flow` are deprecated for `build` and `finish_recording`. `check` and
+  `run` are jobs now.
 
-### dx-f
-- MCP: new tools `record`, `brief` (file or text), `note`, `compile` (with `style`), `run`, `verify`;
-  `do` takes `outputs` (repeated `--output`). `build`, `verify`, `check` (both modes), `run`,
-  `repair_propose` and `rerecord` are all jobs.
-- MCP: `finish_recording` replaces `save_flow` and `build` replaces `build_start`; the old names stay as
-  deprecated aliases. Without `bundle`, `finish_recording` leaves the export to the CLI (`bundleDir`);
-  `keep_session: true` is refused until the CLI can save without stopping.
-- MCP: CLI exit code 5 is reported as `isError` with "invalid usage".
-
-### dx-e
-- Config `isolation`: `"fixtures"` or `{ "reset": "<command>" }`; `resetCommand` / `fixtureIsolation` still work, and giving conflicting forms is an invalid-config error (exit 5).
-- Config `vars` values may be `{ "value"?, "required"? }`; `required` merges into `requiredVars`.
-- `init` detects the Playwright config, its `baseURL` and a reset/seed npm script, writes `isolation`, `bundleDir` and `vars`, and prints what it found and what is left. An existing config is exit 5; `--force` overwrites. `--json` lists `detected`.
-- A bare generic key (`SITELOOPER_API_KEY` or config `apiKey`) with no provider named now selects `openrouter` instead of `zhipu`; set `SITELOOPER_PROVIDER=zhipu` to keep the old behaviour. `doctor` says so.
-
-### dx-b
-- Config `bundleDir` (default `.sitelooper/flows`): one bundle per flow at `<bundleDir>/<name>.json`.
-- One flow lookup order for compile, build, rerecord, run, readiness and readable source lines: an
-  existing path, then `<bundleDir>/<name>.json`, then the legacy `snapshotFile` only when it holds that
-  flow, then the user store. The procedures always come from where the flow was found.
-- Fixed: building flow B while `.sitelooper/procedures.json` held flow A used A's bundle as the
-  procedure store and lost every procedure of B (`missing-skill`).
-- `run <flow>` replays a flow found in a bundle with that bundle's procedures, staged in a scratch
-  store; a flow found in the user store replays as before.
-- `stop --save-flow <name>` inside a project also exports `<bundleDir>/<name>.json` and prints its
-  path (`bundle` in `--json`); `--no-export` skips it. Outside a project nothing changes.
-- New `sitelooper record <name> <url> [--session S]`: starts a learning session (default: `<name>`),
-  opens the url and makes it the current session. New `sitelooper save [<name>]`: stops the current
+### Recording and sessions
+- New `sitelooper record <name> <url> [--session S]` starts a learning session (default: `<name>`),
+  opens the url and makes it the current session. New `sitelooper save [<name>]` stops the current
   session saving its flow (default: the name given to `record`) and clears the current session.
 - Session resolution for every session command: `--session`, then `SITELOOPER_SESSION`, then the
   current session (`<project>/.sitelooper/current-session`, else `~/.sitelooper/current-session`),
@@ -110,24 +39,146 @@
   a session that is already running print one warning each on stderr, naming the flag and the session
   and saying to stop it first, and are listed under `warnings` in `--json`. The daemon's ping now
   reports how it was launched.
-- Exit code 5 (`invalid-usage`) for the new usage errors (record/save arguments, `--no-export`
-  without `--save-flow`, an invalid session name).
+- `stop --save-flow <name>` inside a project also exports `<bundleDir>/<name>.json` and prints its
+  path (`bundle` in `--json`); `--no-export` skips it. Outside a project nothing changes.
+- `sitelooper do --output <key>` (repeatable, or `--output a,b`) declares stable output names. The
+  agent is told to report exactly those keys, a report that leaves one out is asked once and then
+  fails the `do` (status `failure`, naming the key), and the flow step records `declaredOutputs`.
+  The post-session relabel pass never renames a declared key. Keys must match `^[a-z][a-z0-9_]*$`,
+  must not name a credential, and must be unique within a session: anything else exits 5, checked
+  before a daemon starts.
+- The recording agent can declare a fix-up: a repair to something an earlier step left wrong, such
+  as deleting a duplicate row. It calls `fixup` with a reason and a check that is true because of
+  the problem, then makes the repair. The check is recorded only if it holds at that moment, and
+  the fix-up is complete at the first step after which it no longer holds. On replay and in the
+  compiled spec the check is evaluated first: when it holds the repair runs, and when it does not
+  the repair's steps are skipped and the run says so. Before, such a repair was replayed
+  unconditionally and could delete real data on a run where the mistake had not happened.
+  A fix-up the recording never completed is compiled as ordinary steps.
 
-### dx-a1b
-- A runtime-style compile now writes three files instead of one ~16k-line `.flow.ts`:
+### Compiled specs
+- New `.spec.ts` scaffold, both styles and `--standalone`: five lines,
+  `import { test, expect } from './<name>.flow'` and `test('<name>', async ({ flow }) => { const outputs = await flow.run(); })`.
+  Existing `.spec.ts` files are not rewritten.
+- The flow module ends with a Playwright `test` extended with a `flow` fixture, and re-exports
+  `expect`. The fixture sets the test timeout to `BUDGET_MS`, applies the recorded browser as
+  fixture defaults (a `test.use` in the spec still overrides them; the project config's `use` does
+  not), attaches `sitelooper-drift` after the test, and exposes `flow.run(vars?, options?)`,
+  `flow.drift`, `flow.warnings`, `flow.echoed` and `flow.steps`. A `--standalone` file's fixture
+  keeps no run record and attaches nothing. Every earlier export (`createFlowRun`, `runFlow`,
+  `steps`, `BUDGET_MS`, `RECORDED_USE`, `Vars`, `Outputs`, ...) stays.
+- A flow input whose environment variable is unset or empty no longer fails the run: the fixture
+  uses `process.env.RUNID || freshVar('runid')`, where `freshVar` returns `ci`, the time in base 36
+  and a random suffix (letters and digits only). An input set to only whitespace still fails with
+  "missing required flow input". The new exports are `freshVar`, `varsFromEnv` and `FlowFixture`.
+  `build`, `check` and readiness pass explicit values as before.
+- A runtime-style compile writes three files instead of one ~16k-line `.flow.ts`:
   `<name>.flow.ts` (the step code and exports), `<name>.flow.data.ts` (`export const FLOW`), and
   `_sitelooper/runtime-<hash8>.ts` in the output directory (the execution engine, named by the
   hash of its text and shared by every flow compiled with the same engine). Compile writes the
   runtime file when it is absent and removes runtime files that no `.flow.ts` in the directory
   imports any more. The set still needs only `@playwright/test`, type-checks without
-  `@types/node`, and runs in CommonJS and ESM (`"type": "module"`) Playwright projects. Exports
-  are unchanged, so specs scaffolded by 0.8 keep working.
+  `@types/node`, and runs in CommonJS and ESM (`"type": "module"`) Playwright projects.
 - Lift, `check`, `check --ready` (evidence now hashes every file of the set), `repair` and its
   proposals (staged and applied as a set; `repair apply` refuses when any file changed),
-  `rerecord` and `--faults` read the set. A 0.8 single-file `.flow.ts` still lifts, checks and
-  repairs; recompiling, repairing or re-recording it writes the new layout. The `.spec.ts` is
-  never touched. Compile refuses to overwrite a `.flow.data.ts` or runtime file it did not write,
-  and a readable recompile over a runtime set removes the set's data file.
+  `rerecord` and `--faults` read the set. Recompiling, repairing or re-recording a 0.8 single-file
+  `.flow.ts` writes the new layout. The `.spec.ts` is never touched. Compile refuses to overwrite a
+  `.flow.data.ts` or runtime file it did not write, and a readable recompile over a runtime set
+  removes the set's data file.
+- When a flow declares outputs, the typed `Outputs` / `OutputKey` hold only the declared keys,
+  unprefixed, and every other value goes to `observed` (`Record<string, string | undefined>`, keyed
+  `<stepId>.<output>`). Steps pass the step-keyed map as `StepOutputs`; `publicOutputs(run)` builds
+  the public object. Both styles. A flow with no declarations keeps today's typing. The fixture's
+  `run()` returns the public `Outputs` (declared keys plus `observed`).
+- `credentialFree`, `need`, `shownOr` and `needShown` take the outputs map
+  (`Record<string, string | undefined>`), so flows with and without declared outputs share one
+  `_sitelooper/runtime-<hash8>.ts`.
+- Export never prunes a declared output, even one no replay can publish.
+- Credentials never become outputs, observed values or `SITELOOPER_SPEC_OUTPUTS` entries: keys
+  matching `pass(word)?|secret|token|otp|totp|api[_-]?key|credential` and values equal to a
+  credential marker or a credential variable are dropped at compile time, and the generated file
+  removes them at run time (`credentialFree`, values equal to the resolved environment inputs).
+- Runtime-style specs stop pinning the recorded origin: recorded URLs on the recording's origin
+  (gotos, URL checks, preconditions, `stayOnOrigin`, probes, url-valued params) are read against
+  `RUN_ORIGIN`, set from the URL the run starts on (`SITELOOPER_TARGET_URL`, else Playwright
+  `baseURL`, else `RECORDED_ORIGIN`). URLs on other origins stay absolute; the FLOW data is unchanged.
+  `RUN_ORIGIN` stays in each flow file; the shared runtime holds nothing per-flow.
+
+### Repair
+- `repair <name.flow.ts>` always proposes: it stages the candidate beside the file, checks it under
+  plain Playwright and writes `<name>.repair.json` beside the flow file (`--propose <file>` picks
+  the path), then prints `review it, then run: sitelooper repair apply <file>`. The flow file is
+  never written by `repair` itself. An applied or stale proposal at the default path is replaced;
+  an unapplied one is refused (exit 2).
+- `repair --out`, `--dry-run` and `--no-check-spec` are removed: refused with exit 5 and a message
+  naming `repair --propose` and `repair apply`. `repair` with no file and `repair apply` with no
+  proposal are exit 5 too.
+- `repair` on a readable flow file proposes as well: the converge loop runs as before, then the flow
+  file and its bundle are put back, the candidate is staged and checked, and the proposal carries
+  the candidate bundle (`recording`). `repair apply` checks that neither file changed and writes the
+  bundle, then the flow file. A readable file compiled from the user store (no bundle) is refused
+  with the commands that export one.
+- A spec check (`check --spec`, `--ready`, every `repair` proposal) no longer leaves a
+  `.sitelooper-check-*` directory in the test directory. Its report, log, traces and generated config
+  live in `sitelooper-check-*` in the system temp dir; a pass removes it, a failure keeps it and
+  prints `workspace:` and each kept `trace:` path (result fields `workspace` and `traces`). An
+  isolated check's copies still sit beside the flow file while it runs and are always removed.
+- `repair apply` removes the staged candidate pair (`<name>.proposal-<id>.flow.ts` and its
+  `.flow.data.ts`) once the target holds it; the next repair clears the applied proposal file.
+- `repair` and `rerecord` keep declared outputs: lowering a compiled flow for replay (specToFlow)
+  dropped `declaredOutputs`, so a repair candidate typed and returned its outputs the undeclared way
+  and a spec reading `outputs.<key>` failed its check.
+- A re-recorded step keeps its declared outputs without `--output`: `rerecord`, build's convergence
+  re-records and omitted-work recovery, and both repair loops unpin the step with its
+  `declaredOutputs`, and the daemon's recovery of a step that declares outputs is held to them like
+  `do --output` (told the keys, asked once, the step fails without them).
+
+### Projects and config
+- Config `bundleDir` (default `.sitelooper/flows`): one bundle per flow at `<bundleDir>/<name>.json`.
+- One flow lookup order for compile, build, rerecord, run, readiness and readable source lines: an
+  existing path, then `<bundleDir>/<name>.json`, then the legacy `snapshotFile` only when it holds that
+  flow, then the user store. The procedures always come from where the flow was found.
+- Fixed: building flow B while `.sitelooper/procedures.json` held flow A used A's bundle as the
+  procedure store and lost every procedure of B (`missing-skill`).
+- `run <flow>` replays a flow found in a bundle with that bundle's procedures, staged in a scratch
+  store; a flow found in the user store replays as before.
+- Config `isolation`: `"fixtures"` or `{ "reset": "<command>" }`; `resetCommand` / `fixtureIsolation`
+  still work, and giving conflicting forms is an invalid-config error (exit 5).
+- Config `vars` values may be `{ "value"?, "required"? }`; `required` merges into `requiredVars`.
+- `init` detects the Playwright config, its `baseURL` and a reset/seed npm script, writes
+  `isolation`, `bundleDir` and `vars`, and prints what it found and what is left. An existing config
+  is exit 5; `--force` overwrites. `--json` lists `detected`.
+
+### CLI
+- New exit code `5`: invalid usage (unknown or missing argument or flag, bad flag value, invalid
+  config file, refused option combination, unknown command, bad `record`/`save` arguments,
+  `--no-export` without `--save-flow`, an invalid session name). `--json` reports
+  `error.code: "invalid-usage"` and `outcome: "invalid"`. These cases used to exit `2`, which now
+  means only unavailable (missing browser, model key, reset command, Playwright, network or setup).
+- `sitelooper --help` is a grouped one-line-per-command overview; `sitelooper <command> --help` and
+  `sitelooper help <command>` print that command in full. Help is ASCII only (it printed `?` on
+  Windows consoles).
+- `procedures` is the name for `skills` (still accepted, hidden); `SITELOOPER_PROCEDURES_DIR` is the
+  same store as `SITELOOPER_SKILLS_DIR`. Messages say "procedure" and "bundle".
+- `verify <name.flow.ts>` is `check --ready`. `debug script` and `debug repair-procedures` are the new
+  homes of `script` and `skills repair`; `session stop` is a hidden alias of `stop`.
+- Shared doc text (exit codes, credential markers, run id as its own word, one outcome per step)
+  lives in `docs/fragments/`; `node scripts/sync-docs.mjs` (`--check` in CI) copies it into the
+  README, docs and plugin skills and writes the exit codes help prints.
+
+### Providers
+- A bare generic key (`SITELOOPER_API_KEY` or config `apiKey`) with no provider named now selects
+  `openrouter` instead of `zhipu`; set `SITELOOPER_PROVIDER=zhipu` to keep the old behaviour.
+  `doctor` says so.
+
+### MCP
+- New tools `record`, `brief` (file or text), `note`, `compile` (with `style`), `run`, `verify`;
+  `do` takes `outputs` (repeated `--output`). `build`, `verify`, `check` (both modes), `run`,
+  `repair_propose` and `rerecord` are all jobs.
+- `finish_recording` replaces `save_flow` and `build` replaces `build_start`; the old names stay as
+  deprecated aliases. Without `bundle`, `finish_recording` leaves the export to the CLI (`bundleDir`);
+  `keep_session: true` is refused until the CLI can save without stopping.
+- CLI exit code 5 is reported as `isError` with "invalid usage".
 
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the
@@ -225,32 +276,6 @@
   gesture caused) and the next action left the page, both runners wait that long before leaving.
   Before, a replay could leave before an autosave timer fired: every step passed and the value was
   never stored. Saves answered more than 10 seconds after the step are not waited for.
-
-### dx-c
-- New exit code `5`: invalid usage (unknown or missing argument or flag, bad flag value, refused
-  option combination, unknown command). `--json` reports `error.code: "invalid-usage"` and
-  `outcome: "invalid"`. These cases used to exit `2`, which now means only unavailable (missing
-  browser, model key, Playwright, network or setup).
-- `sitelooper --help` is a grouped one-line-per-command overview; `sitelooper <command> --help` and
-  `sitelooper help <command>` print that command in full. Help is ASCII only (it printed `?` on
-  Windows consoles).
-- `procedures` is the name for `skills` (still accepted, hidden); `SITELOOPER_PROCEDURES_DIR` is the
-  same store as `SITELOOPER_SKILLS_DIR`. Messages say "procedure" and "bundle".
-- `verify <name.flow.ts>` is `check --ready`. `debug script` and `debug repair-procedures` are the new
-  homes of `script` and `skills repair`; `session stop` is a hidden alias of `stop`.
-- Shared doc text (exit codes, credential markers, run id as its own word, one outcome per step) lives
-  in `docs/fragments/`; `node scripts/sync-docs.mjs` (`--check` in CI) copies it into the README, docs
-  and plugin skills and writes the exit codes help prints.
-
-### Recording
-- The recording agent can declare a fix-up: a repair to something an earlier step left wrong, such
-  as deleting a duplicate row. It calls `fixup` with a reason and a check that is true because of
-  the problem, then makes the repair. The check is recorded only if it holds at that moment, and
-  the fix-up is complete at the first step after which it no longer holds. On replay and in the
-  compiled spec the check is evaluated first: when it holds the repair runs, and when it does not
-  the repair's steps are skipped and the run says so. Before, such a repair was replayed
-  unconditionally and could delete real data on a run where the mistake had not happened.
-  A fix-up the recording never completed is compiled as ordinary steps.
 
 ## 0.8.1 — 2026-11-05
 
