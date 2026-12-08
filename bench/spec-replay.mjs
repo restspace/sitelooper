@@ -220,12 +220,12 @@ const compileOut = `${compile.stdout || ''}${compile.stderr || ''}`;
 fs.writeFileSync(path.join(outDir, `${tag}-spec-compile.log`), compileOut);
 console.log(compileOut.trim());
 
-// compile exit 2 == "not compilable" (a step has no converged procedure),
+// compile exit 1 (0.9.0; 2 before it) == refused or "not compilable" (a step has no converged procedure),
 // per the CLI contract — that is a real, reportable outcome for this arm,
 // not a script failure, so it still writes a result file.
 const compilable = compile.status === 0;
-if (compile.status !== 0 && compile.status !== 2) {
-  console.error(`[spec-replay] compile exited ${compile.status} unexpectedly (neither 0 nor 2) — aborting`);
+if (compile.status !== 0 && compile.status !== 1 && compile.status !== 2) {
+  console.error(`[spec-replay] compile exited ${compile.status} unexpectedly (not 0, 1 or 2) — aborting`);
   fs.writeFileSync(
     path.join(outDir, `${tag}-spec-result.json`),
     JSON.stringify(

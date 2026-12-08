@@ -229,7 +229,7 @@ describe('sitelooper MCP server', () => {
 
   it('sets isError with the exit code meaning for exits 1-4', async () => {
     const client = await connect();
-    for (const [code, meaning] of [[1, 'agent/recording failure'], [2, 'unavailable or invalid input'], [3, 'replay did not converge'], [4, 'compiled spec or readiness failed'], [5, 'invalid usage']] as const) {
+    for (const [code, meaning] of [[1, 'agent/recording failure'], [2, 'unavailable (browser, key, Playwright or setup)'], [3, 'replay did not converge'], [4, 'compiled spec or readiness failed'], [5, 'invalid usage']] as const) {
       const r = await call(client, 'do', { instruction: `fail exit=${code}` });
       expect(r.isError).toBe(true);
       expect(text(r)).toContain(`exit ${code} (${meaning})`);

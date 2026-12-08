@@ -1338,11 +1338,11 @@ async function compileCommand(positional: string[], flags: Map<string, string | 
       codes.every((c) => c === 'demoted-pin' || c === 'unproven-pin')
         ? `refused: a step is pinned to a ${codes.includes('unproven-pin') ? (codes.includes('demoted-pin') ? 'demoted or unproven' : 'unproven') : 'demoted'} procedure — see the diagnostics above (--allow-demoted compiles it anyway)`
         : `refused: ${codes.join(', ')} — see the diagnostics above`,
-      2,
+      1,
     );
   }
   if (!result.compilable) {
-    fail(`not compilable: ${result.compileBlockers.join('; ')}`, 2);
+    fail(`not compilable: ${result.compileBlockers.join('; ')}`, 1);
   }
 }
 
@@ -1465,7 +1465,7 @@ async function buildCommand(positional: string[], flags: Map<string, string | bo
       for (const d of result.diagnostics) console.error(formatDiagnostic(d));
       for (const blocker of result.compileBlockers) console.error(`  ${blocker}`);
     }
-    process.exit(2);
+    process.exit(1);
   }
   // Work the recording did that the flow left out, which converge would redo
   // (spec/converge.ts): without convergence the spec cannot be called ready,
@@ -1478,7 +1478,7 @@ async function buildCommand(positional: string[], flags: Map<string, string | bo
       for (const d of result.diagnostics.filter((x) => x.code === 'omitted-work')) console.error(formatDiagnostic(d));
       console.error(`not ready: ${why}`);
     }
-    process.exit(2);
+    process.exit(1);
   }
   if (!json) console.log(`compiled ${result.flowFile}; verifying emitted Playwright code`);
   readinessCommand(result.flowFile, flags, json, onProgress, result, extra);
