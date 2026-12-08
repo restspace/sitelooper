@@ -1,7 +1,8 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { runSpecCheck, parseSpecReport, type SpecCheckResult } from '../src/spec/check.js';
+import { runSpecCheck, parseSpecReport, removeCheckWorkspace, type SpecCheckResult } from '../src/spec/check.js';
 import { chromium } from '@playwright/test';
 import { emitFlowFile, emitSpecFile } from '../src/spec/emit.js';
 import type { SpecFlow } from '../src/spec/ir.js';
@@ -164,14 +165,45 @@ test('project fixture works', async ({ label }, info) => {
     expect(result.outcome).toBe('passed');
     expect(result.executedSteps).toEqual(['save']);
     expect(result.workspace).toBeNull();
+    expect(fs.readdirSync(dir).filter((n) => n.includes('sitelooper-check-'))).toEqual([]);
   }, 30_000);
   it('distinguishes an artifact import failure from unavailable project setup', () => {
     fs.writeFileSync(path.join(dir, 'sample.spec.ts'), `import './missing-fixture';`);
     const result = runSpecCheck({ flowFile });
     expect(result.outcome).toBe('failed');
     expect(result.error).toContain('missing-fixture');
-    expect(result.workspace).not.toBeNull();
+    // Kept for the reader, in the system temp dir: nothing is left beside the user's tests.
+    expect(path.dirname(result.workspace!)).toBe(path.resolve(os.tmpdir()));
+    expect(fs.existsSync(path.join(result.workspace!, 'run.log'))).toBe(true);
+    expect(fs.readdirSync(dir).filter((n) => n.includes('sitelooper-check-'))).toEqual([]);
+    removeCheckWorkspace(result.workspace!, flowFile);
+    expect(fs.existsSync(result.workspace!)).toBe(false);
   }, 30_000);
+  it('an isolated failing check removes its copies beside the flow file and names the original file', () => {
+    fs.writeFileSync(path.join(dir, 'sample.spec.ts'), `import { test } from '@playwright/test';
+test('fails', async () => { throw new Error('boom'); });`);
+    const result = runSpecCheck({ flowFile, isolated: true });
+    expect(result.outcome).toBe('failed');
+    expect(fs.readdirSync(dir).filter((n) => n.includes('sitelooper-check-'))).toEqual([]);
+    if (result.errorFile) expect(path.dirname(path.resolve(result.errorFile))).toBe(path.resolve(dir));
+    removeCheckWorkspace(result.workspace!, flowFile);
+  }, 30_000);
+  it('a failing browser test reports its kept trace, outside the test directory', () => {
+    fs.writeFileSync(path.join(dir, 'sample.spec.ts'), `import { test } from '@playwright/test';
+test('fails', async ({ page }) => { await page.setContent('<p>x</p>'); throw new Error('boom'); });`);
+    const result = runSpecCheck({ flowFile });
+    expect(result.outcome).toBe('failed');
+    expect(result.traces?.length).toBe(1);
+    expect(path.basename(result.traces![0])).toBe('trace.zip');
+    expect(result.traces![0].startsWith(result.workspace!)).toBe(true);
+    expect(fs.existsSync(result.traces![0])).toBe(true);
+    expect(fs.readdirSync(dir).filter((n) => n.includes('sitelooper-check-') || n === 'test-results')).toEqual([]);
+    removeCheckWorkspace(result.workspace!, flowFile);
+  }, 60_000);
+  it('removeCheckWorkspace refuses any path it did not make', () => {
+    expect(() => removeCheckWorkspace(dir, flowFile)).toThrow(/Invalid/);
+    expect(() => removeCheckWorkspace(path.join(os.tmpdir(), 'other'), flowFile)).toThrow(/Invalid/);
+  });
   it('reports reset failure as unavailable before launching tests', () => {
     const result = runSpecCheck({ flowFile, resetCmd: 'node -e "process.exit(3)"' });
     expect(result.outcome).toBe('unavailable');

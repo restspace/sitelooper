@@ -1384,6 +1384,7 @@ function checkSpecCommand(
     console.log(result.verdict);
     for (const d of result.drift) console.log(`  ${d}`);
     if (result.workspace) console.log(`  workspace: ${result.workspace}`);
+    for (const t of result.traces ?? []) console.log(`  trace: ${t}`);
   }
   if (!result.ran) process.exit(2);
   if (result.ran && !result.passed) process.exit(4);
@@ -2227,6 +2228,8 @@ function reportProposal(proposalFile: string, proposal: RepairProposal, check: S
     say(`proposal: ${proposalFile} (${proposal.changes.length} change(s), ${proposal.liveExecutions} live execution(s); nothing else was written)`);
     say(check.verdict);
     say(clean ? `review it, then run: sitelooper repair apply ${shown}` : 'proposal saved for inspection; apply requires a clean compiled-spec check');
+    if (check.workspace) say(`  workspace: ${check.workspace}`);
+    for (const t of check.traces ?? []) say(`  trace: ${t}`);
   }
   if (!clean) process.exit(check.ran ? 4 : 2);
 }

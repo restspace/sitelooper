@@ -25,6 +25,7 @@
 // runner. `bench/spec-replay.mjs` is the source of the config/reporter shape —
 // this deliberately mirrors it rather than inventing a second convention.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -128,8 +129,11 @@ export interface SpecCheckResult {
   /** The one-paragraph sentence the CLI prints. */
   verdict: string;
   /** The scratch dir the run happened in — kept ONLY on failure, where the
-   * config, the log and the report are what a reader needs next. */
+   * config, the log and the report are what a reader needs next. It is in the
+   * system temp dir, never beside the user's tests. */
   workspace: string | null;
+  /** The Playwright traces a failing run kept (`trace.zip`, inside `workspace`); absent on a pass. */
+  traces?: string[];
   specFile: string | null;
 }
 
@@ -477,16 +481,38 @@ export function findPlaywrightConfig(fromDir: string): string | null {
   }
 }
 
+/** Where runSpecCheck keeps a run's report, log, traces and generated config: the system temp dir. */
+export const CHECK_WORKSPACE_PREFIX = 'sitelooper-check-';
+/** The copies an isolated check runs, beside the flow file (they must resolve @playwright/test from the project); always removed. */
+const ISOLATED_COPY_PREFIX = '.sitelooper-check-';
+
 /**
- * Remove the scratch directory a check ran in. `work` must be the mkdtemp child
- * runSpecCheck made beside the flow file — never remove a computed project path.
- * A passing check removes its own; a caller that EXPECTED the failure it got
- * (readiness's fault runs) removes it through here.
+ * Remove the scratch directory a check ran in. `work` must be a mkdtemp child
+ * runSpecCheck made: `sitelooper-check-*` in the system temp dir (or, from an
+ * earlier version, `.sitelooper-check-*` beside the flow file) — never a
+ * computed project path. A passing check removes its own; a caller that
+ * EXPECTED the failure it got (readiness's fault runs) removes it through here.
  */
 export function removeCheckWorkspace(work: string, flowFile: string): void {
-  const dir = path.dirname(path.resolve(flowFile));
-  if (path.dirname(work) !== dir || !path.basename(work).startsWith('.sitelooper-check-')) throw new Error('Invalid check workspace');
-  fs.rmSync(work, { recursive: true, force: true });
+  const resolved = path.resolve(work);
+  const inTemp = path.dirname(resolved) === path.resolve(os.tmpdir()) && path.basename(resolved).startsWith(CHECK_WORKSPACE_PREFIX);
+  const beside = path.dirname(resolved) === path.dirname(path.resolve(flowFile)) && path.basename(resolved).startsWith(ISOLATED_COPY_PREFIX);
+  if (!inTemp && !beside) throw new Error('Invalid check workspace');
+  fs.rmSync(resolved, { recursive: true, force: true });
+}
+
+/** Every `trace.zip` under a kept workspace's test-results. */
+function tracesIn(work: string): string[] {
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const e of fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }) : []) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (e.name === 'trace.zip') out.push(f);
+    }
+  };
+  walk(path.join(work, 'test-results'));
+  return out.sort();
 }
 
 /** Run the original spec with project fixtures/configuration and zero retries. */
@@ -512,6 +538,7 @@ export function runSpecCheck(o: SpecCheckOptions): SpecCheckResult {
   if (collisions.length) return unavailable(collisions.join('; '));
   const pw = resolvePlaywrightTest(dir);
   if (!pw?.cli) return unavailable('@playwright/test runner could not be resolved from this project; install @playwright/test');
+  const runner: string = pw.cli;
   const projectConfig = o.isolated ? null : o.configFile ? path.resolve(o.configFile) : findPlaywrightConfig(dir);
   if (projectConfig && !fs.existsSync(projectConfig)) return unavailable(`Playwright config does not exist: ${projectConfig}`);
   const cwd = path.resolve(o.cwd ?? (projectConfig ? path.dirname(projectConfig) : dir));
@@ -522,70 +549,84 @@ export function runSpecCheck(o: SpecCheckOptions): SpecCheckResult {
     const reset = spawnSync(o.resetCmd, { shell: true, encoding: 'utf8', timeout: 120_000, cwd, env });
     if (reset.error || reset.status !== 0) return unavailable(`the reset command exited ${reset.status ?? reset.error?.message ?? 'by signal'} before validation`);
   }
-  const work = fs.mkdtempSync(path.join(dir, '.sitelooper-check-'));
-  let checkedFlow = flowFile;
-  let checkedSpec = specSrc;
-  if (o.isolated) {
-    checkedFlow = path.join(work, path.basename(flowFile));
-    checkedSpec = path.join(work, path.basename(specSrc));
-    // The whole flow set: a split flow imports its data file and its runtime (flow-set.ts).
-    for (const file of flowSetFiles(flowFile)) {
-      const copy = path.join(work, path.relative(dir, file));
-      fs.mkdirSync(path.dirname(copy), { recursive: true });
-      if (fs.existsSync(file)) fs.copyFileSync(file, copy);
+  // The report, log, traces and any generated config live in the system temp
+  // dir: nothing of a check is left in the user's test directory, pass or fail.
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), CHECK_WORKSPACE_PREFIX));
+  // An isolated check's copies must sit under the project to resolve
+  // @playwright/test, so they go beside the flow file and are removed below.
+  const copies = o.isolated ? fs.mkdtempSync(path.join(dir, ISOLATED_COPY_PREFIX)) : null;
+  try {
+    return checkIn(work, copies);
+  } finally {
+    if (copies) fs.rmSync(copies, { recursive: true, force: true });
+  }
+
+  function checkIn(work: string, copies: string | null): SpecCheckResult {
+    let checkedFlow = flowFile;
+    let checkedSpec = specSrc;
+    if (copies) {
+      checkedFlow = path.join(copies, path.basename(flowFile));
+      checkedSpec = path.join(copies, path.basename(specSrc));
+      // The whole flow set: a split flow imports its data file and its runtime (flow-set.ts).
+      for (const file of flowSetFiles(flowFile)) {
+        const copy = path.join(copies, path.relative(dir, file));
+        fs.mkdirSync(path.dirname(copy), { recursive: true });
+        if (fs.existsSync(file)) fs.copyFileSync(file, copy);
+      }
+      fs.copyFileSync(specSrc, checkedSpec);
     }
-    fs.copyFileSync(specSrc, checkedSpec);
+    const reportFile = path.join(work, 'pw-report.json');
+    let configFile = projectConfig;
+    if (!configFile) {
+      configFile = path.join(work, 'playwright.config.mjs');
+      fs.writeFileSync(configFile, `export default ${JSON.stringify({
+        testDir: copies ?? dir, testMatch: path.basename(checkedSpec),
+        timeout: 600_000, retries: 0, workers: 1, use: { headless: true },
+      }, null, 2)};\n`);
+    }
+    env.PLAYWRIGHT_JSON_OUTPUT_FILE = reportFile;
+    // Playwright's positional filters are regular expressions against file paths.
+    const filter = escapeRe(checkedSpec.replace(/\\/g, '/')) + '$';
+    const argv = [runner, 'test', filter, '--config', configFile, '--retries=0', '--repeat-each=1', '--workers=1', '--reporter=json', '--trace=retain-on-failure', '--output', path.join(work, 'test-results')];
+    if (o.project) argv.push('--project', o.project);
+    say(`  spec check: ${o.isolated ? 'isolated smoke test' : 'project test'} ${path.basename(specSrc)}${o.project ? ` (${o.project})` : ''}`);
+    const started = Date.now();
+    const run = spawnSync(process.execPath, argv, { encoding: 'utf8', cwd, env, timeout: o.timeoutMs ?? 900_000, maxBuffer: 16 * 1024 * 1024 });
+    const wallMs = Date.now() - started;
+    fs.writeFileSync(path.join(work, 'run.log'), `${run.stdout ?? ''}${run.stderr ?? ''}`);
+    if (run.error && (run.error as NodeJS.ErrnoException).code !== 'ETIMEDOUT') return unavailable(`could not start Playwright: ${run.error.message}`, work);
+    let report: unknown = null;
+    try { report = JSON.parse(fs.readFileSync(reportFile, 'utf8')); } catch { /* report unavailable */ }
+    const parsed = parseSpecReport(report, [checkedFlow, checkedSpec]);
+    const timedOut = (run.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
+    const output = plain(`${run.stderr ?? ''}${run.stdout ?? ''}`).trim();
+    const error = parsed.error ?? (parsed.tests.length ? parsed.passed ? null : 'required tests did not all execute successfully' : shortError(output || 'Playwright wrote no test results'));
+    // Missing browser installations and global setup/config failures do not exercise the artifact.
+    const missingBrowser = /Executable doesn.t exist|Please run the following command to download new browsers/.test(JSON.stringify(report));
+    const artifactLoadFailure = parsed.errorSites.length > 0 || [path.basename(checkedFlow), path.basename(checkedSpec)].some((file) => parsed.error?.includes(file));
+    if ((!parsed.tests.length && !timedOut && !artifactLoadFailure) || missingBrowser) return unavailable(error ?? 'Playwright setup did not complete', work);
+    let anchor: string | null = null;
+    let site = parsed.errorSites[0] ?? null;
+    for (const frame of parsed.errorSites) {
+      const source = fs.readFileSync(frame.file.endsWith('.spec.ts') ? checkedSpec : checkedFlow, 'utf8');
+      const found = findStepAnchor(source, frame.line);
+      if (found) { anchor = found; site = frame; break; }
+    }
+    // The message's own site wins over the stack's: see messageAnchor.
+    anchor = messageAnchor(error) ?? anchor;
+    const passed = parsed.passed && run.status === 0;
+    const r: Omit<SpecCheckResult, 'verdict'> = {
+      outcome: passed ? 'passed' : 'failed', ran: true, skipped: null, passed,
+      durationMs: parsed.durationMs || wallMs, exitCode: run.status, timedOut,
+      error: passed ? null : error, anchor, errorFile: site ? (copies && path.resolve(site.file).startsWith(copies) ? path.join(dir, path.relative(copies, path.resolve(site.file))) : site.file) : null,
+      errorLine: site?.line ?? null, drift: parsed.drift, driftCount: parsed.drift.length,
+      satisfied: parsed.satisfied, faulted: parsed.faulted, executedSteps: parsed.executedSteps, tests: parsed.tests,
+      skippedCount: parsed.tests.filter((t) => t.status === 'skipped').length,
+      workspace: work, specFile: specSrc,
+      ...(!passed && assertMiss(error) ? { assert: assertMiss(error)! } : {}),
+    };
+    if (passed) removeCheckWorkspace(work, flowFile);
+    const traces = passed ? [] : tracesIn(work);
+    return { ...r, verdict: verdictFor(r, o.liveReplayPassed ?? false, o.flagged), workspace: passed ? null : work, ...(traces.length ? { traces } : {}) };
   }
-  const reportFile = path.join(work, 'pw-report.json');
-  let configFile = projectConfig;
-  if (!configFile) {
-    configFile = path.join(work, 'playwright.config.mjs');
-    fs.writeFileSync(configFile, `export default ${JSON.stringify({
-      testDir: o.isolated ? work : dir, testMatch: path.basename(checkedSpec),
-      timeout: 600_000, retries: 0, workers: 1, use: { headless: true },
-    }, null, 2)};\n`);
-  }
-  env.PLAYWRIGHT_JSON_OUTPUT_FILE = reportFile;
-  // Playwright's positional filters are regular expressions against file paths.
-  const filter = escapeRe(checkedSpec.replace(/\\/g, '/')) + '$';
-  const argv = [pw.cli, 'test', filter, '--config', configFile, '--retries=0', '--repeat-each=1', '--workers=1', '--reporter=json', '--trace=retain-on-failure', '--output', path.join(work, 'test-results')];
-  if (o.project) argv.push('--project', o.project);
-  say(`  spec check: ${o.isolated ? 'isolated smoke test' : 'project test'} ${path.basename(specSrc)}${o.project ? ` (${o.project})` : ''}`);
-  const started = Date.now();
-  const run = spawnSync(process.execPath, argv, { encoding: 'utf8', cwd, env, timeout: o.timeoutMs ?? 900_000, maxBuffer: 16 * 1024 * 1024 });
-  const wallMs = Date.now() - started;
-  fs.writeFileSync(path.join(work, 'run.log'), `${run.stdout ?? ''}${run.stderr ?? ''}`);
-  if (run.error && (run.error as NodeJS.ErrnoException).code !== 'ETIMEDOUT') return unavailable(`could not start Playwright: ${run.error.message}`, work);
-  let report: unknown = null;
-  try { report = JSON.parse(fs.readFileSync(reportFile, 'utf8')); } catch { /* report unavailable */ }
-  const parsed = parseSpecReport(report, [checkedFlow, checkedSpec]);
-  const timedOut = (run.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT';
-  const output = plain(`${run.stderr ?? ''}${run.stdout ?? ''}`).trim();
-  const error = parsed.error ?? (parsed.tests.length ? parsed.passed ? null : 'required tests did not all execute successfully' : shortError(output || 'Playwright wrote no test results'));
-  // Missing browser installations and global setup/config failures do not exercise the artifact.
-  const missingBrowser = /Executable doesn.t exist|Please run the following command to download new browsers/.test(JSON.stringify(report));
-  const artifactLoadFailure = parsed.errorSites.length > 0 || [path.basename(checkedFlow), path.basename(checkedSpec)].some((file) => parsed.error?.includes(file));
-  if ((!parsed.tests.length && !timedOut && !artifactLoadFailure) || missingBrowser) return unavailable(error ?? 'Playwright setup did not complete', work);
-  let anchor: string | null = null;
-  let site = parsed.errorSites[0] ?? null;
-  for (const frame of parsed.errorSites) {
-    const source = fs.readFileSync(frame.file.endsWith('.spec.ts') ? checkedSpec : checkedFlow, 'utf8');
-    const found = findStepAnchor(source, frame.line);
-    if (found) { anchor = found; site = frame; break; }
-  }
-  // The message's own site wins over the stack's: see messageAnchor.
-  anchor = messageAnchor(error) ?? anchor;
-  const passed = parsed.passed && run.status === 0;
-  const r: Omit<SpecCheckResult, 'verdict'> = {
-    outcome: passed ? 'passed' : 'failed', ran: true, skipped: null, passed,
-    durationMs: parsed.durationMs || wallMs, exitCode: run.status, timedOut,
-    error: passed ? null : error, anchor, errorFile: site?.file ?? null,
-    errorLine: site?.line ?? null, drift: parsed.drift, driftCount: parsed.drift.length,
-    satisfied: parsed.satisfied, faulted: parsed.faulted, executedSteps: parsed.executedSteps, tests: parsed.tests,
-    skippedCount: parsed.tests.filter((t) => t.status === 'skipped').length,
-    workspace: work, specFile: specSrc,
-    ...(!passed && assertMiss(error) ? { assert: assertMiss(error)! } : {}),
-  };
-  if (passed) removeCheckWorkspace(work, flowFile);
-  return { ...r, verdict: verdictFor(r, o.liveReplayPassed ?? false, o.flagged), workspace: passed ? null : work };
 }

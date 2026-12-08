@@ -78,14 +78,21 @@ export function clearStaleProposal(file: string): 'absent' | 'cleared' | 'pendin
   // The flow file with its data file, as the proposal hashed it (readFlowSource).
   const current = fs.existsSync(p.target) ? sourceHash(readFlowSource(p.target)) : null;
   if (current === p.originalHash) return 'pending';
-  const candidate = typeof p.candidateFile === 'string' ? path.resolve(p.candidateFile) : null;
-  // Only ever a staged candidate (and its staged data file) beside the target, never another path
-  // the file names; a shared runtime is left to pruneRuntimes.
-  if (candidate && path.dirname(candidate) === path.dirname(path.resolve(p.target)) && /\.proposal-[0-9a-f]{8}\.flow\.ts$/.test(candidate)) {
-    for (const staged of [candidate, dataFileOf(candidate)]) if (fs.existsSync(staged)) fs.unlinkSync(staged);
-  }
+  removeStagedCandidate(p.candidateFile, p.target);
   fs.unlinkSync(file);
   return 'cleared';
+}
+
+/**
+ * Remove a proposal's staged candidate pair (`<name>.proposal-<id>.flow.ts` and
+ * its `.flow.data.ts`), and only that: a file beside the target with the staged
+ * name, never another path a proposal names. A shared runtime is pruneRuntimes'.
+ */
+function removeStagedCandidate(candidateFile: unknown, target: string): void {
+  if (typeof candidateFile !== 'string') return;
+  const candidate = path.resolve(candidateFile);
+  if (path.dirname(candidate) !== path.dirname(path.resolve(target)) || !/\.proposal-[0-9a-f]{8}\.flow\.ts$/.test(candidate)) return;
+  for (const staged of [candidate, dataFileOf(candidate)]) if (fs.existsSync(staged)) fs.unlinkSync(staged);
 }
 
 /** Stage beside the user's spec so relative fixture imports retain their meaning. */
@@ -161,5 +168,7 @@ export function applyProposal(file: string): { target: string; changes: string[]
   for (const f of p.files ?? []) if (path.resolve(f.staged) !== path.resolve(f.target)) write(f.target, fs.readFileSync(f.staged, 'utf8'));
   write(p.target, p.source);
   if (p.files?.length) pruneRuntimes(path.dirname(p.target));
+  // The staged pair has served its purpose: the target now holds it.
+  removeStagedCandidate(p.candidateFile, p.target);
   return { target: p.target, changes: p.changes, liveExecutions: 0 };
 }

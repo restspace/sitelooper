@@ -14,6 +14,7 @@
  * test/fault-readiness.browser.test.ts.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -303,7 +304,7 @@ describe('readiness: the fault pass', () => {
   it('removes the workspace of a detected fault, and keeps one that went wrong another way', () => {
     const made: string[] = [];
     const workspace = () => {
-      const work = fs.mkdtempSync(path.join(dir, '.sitelooper-check-'));
+      const work = fs.mkdtempSync(path.join(os.tmpdir(), 'sitelooper-check-'));
       made.push(work);
       return work;
     };
@@ -315,5 +316,6 @@ describe('readiness: the fault pass', () => {
     expect(made).toHaveLength(2);
     expect(fs.existsSync(made[0])).toBe(false);
     expect(fs.existsSync(made[1])).toBe(true);
+    fs.rmSync(made[1], { recursive: true, force: true });
   });
 });
