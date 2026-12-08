@@ -23,6 +23,9 @@
   `baseURL`, else `RECORDED_ORIGIN`). URLs on other origins stay absolute; the FLOW data is unchanged.
   `RUN_ORIGIN` stays in each flow file; the shared runtime holds nothing per-flow.
 - Export never prunes a declared output, even one no replay can publish.
+- `repair` and `rerecord` keep declared outputs: lowering a compiled flow for replay (specToFlow)
+  dropped `declaredOutputs`, so a repair candidate typed and returned its outputs the undeclared way
+  and a spec reading `outputs.<key>` failed its check.
 - Split layout: `credentialFree`, `need`, `shownOr` and `needShown` take the outputs map
   (`Record<string, string | undefined>`), so flows with and without declared outputs share one
   `_sitelooper/runtime-<hash8>.ts`. The `flow` fixture's `run()` returns the public `Outputs`

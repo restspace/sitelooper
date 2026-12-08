@@ -23,7 +23,9 @@ import { SkillStore, type Skill, type SkillStep } from '../src/skills/store.js';
 import { rebaseRecordedOrigin, relativeToOrigin } from '../src/spec/emit-origin.js';
 import { emitFlowFile } from '../src/spec/emit.js';
 import { RUNTIME_DIR } from '../src/spec/emit-split.js';
-import { writeFlowSet } from '../src/spec/flow-set.js';
+import { readFlowSource, writeFlowSet } from '../src/spec/flow-set.js';
+import { liftFlowFile } from '../src/spec/lift.js';
+import { reloadStaged, stageRepair } from '../src/spec/repair.js';
 import { execFile } from 'node:child_process';
 import { emitReadableFlowFile } from '../src/spec/emit-readable.js';
 import { flowToSpec, type SpecFlow, type SpecStep } from '../src/spec/ir.js';
@@ -411,6 +413,35 @@ describe('compile: a credential never becomes an output', () => {
     const { source } = emitReadableFlowFile(spec, { compilerVersion: 'test', bundleRelPath: null });
     expect(source).toContain('const secrets = new Set<string>(Object.values(ctx.env)');
     expect(source).toContain("if (/pass(word)?|secret|token|otp|totp|api[_-]?key|credential/i.test(key.slice(key.indexOf('.') + 1)) || secrets.has(ctx.outputs[key].trim())) delete ctx.outputs[key];");
+  });
+});
+
+// --- repair and re-record keep the declared names -------------------------------------------
+
+describe('declared outputs survive lift, repair staging and re-emission', () => {
+  it('lift(emit(spec)) round-trips declaredOutputs, single file and split set', () => {
+    const spec = specWith([{ declaredOutputs: ['ticket_ref'] }]);
+    const emitted = emitFlowFile(spec, { tier: 'plain' });
+    expect(liftFlowFile(emitted.source).spec.steps[0].declaredOutputs).toEqual(['ticket_ref']);
+    const flowFile = path.join(dir, 'tickets.flow.ts');
+    writeFlowSet(flowFile, emitted.files);
+    expect(liftFlowFile(readFlowSource(flowFile)).spec.steps[0].declaredOutputs).toEqual(['ticket_ref']);
+  });
+
+  it('a repair candidate (stage, reload, re-emit) still types and returns the declared key', () => {
+    const spec = specWith([{ outputs: ['ticket_ref', 'title', 'password'], declaredOutputs: ['ticket_ref'] }]);
+    spec.steps[0].segments[0].steps.push(readStep('password', '#pw'));
+    const lifted = liftFlowFile(emitFlowFile(spec, { tier: 'plain' }).source).spec;
+    const staged = stageRepair(lifted, path.join(dir, 'repair'));
+    expect(staged.flow.steps[0].declaredOutputs).toEqual(['ticket_ref']);
+    const { spec: repaired } = reloadStaged(staged);
+    expect(repaired.steps[0].declaredOutputs).toEqual(['ticket_ref']);
+    // the credential output stays out of the candidate's typed outputs
+    expect(repaired.steps[0].outputs).not.toContain('password');
+    const { source } = emitFlowFile(repaired, { tier: 'plain' });
+    expect(source).toContain("export type OutputKey = 'ticket_ref';");
+    expect(source).toContain('export function publicOutputs(run: FlowRun): Outputs');
+    expect(source).toContain('    return publicOutputs(run);');
   });
 });
 

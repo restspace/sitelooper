@@ -100,6 +100,9 @@ function toFlowStep(spec: SpecFlow, step: SpecStep, now: string, skills: Skill[]
     instruction: step.instruction,
     params: step.params,
     outputs: step.outputs,
+    // The caller's declared names (do --output) survive repair and re-record: a candidate
+    // re-emitted without them would type and return its outputs the undeclared way.
+    ...(step.declaredOutputs?.length ? { declaredOutputs: step.declaredOutputs } : {}),
     recorded: {},
     ...(step.urlRoutes ? { urlRoutes: step.urlRoutes } : {}),
     ...(step.kind ? { kind: step.kind } : {}),

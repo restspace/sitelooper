@@ -25,6 +25,8 @@ import { emitFlowFile, emitSpecFile } from '../src/spec/emit.js';
 import { emitReadableFlowFile } from '../src/spec/emit-readable.js';
 import { resolvePlaywrightTest } from '../src/spec/check.js';
 import { writeFlowSet } from '../src/spec/flow-set.js';
+import { liftFlowFile } from '../src/spec/lift.js';
+import { reloadStaged, stageRepair } from '../src/spec/repair.js';
 import type { SpecFlow } from '../src/spec/ir.js';
 import { scaffold08 } from './fixture/scaffold-08.js';
 
@@ -141,7 +143,8 @@ d('the flow fixture under plain Playwright', () => {
     }, 300_000);
   }
 
-  for (const style of ['runtime', 'readable'] as const) {
+  // 'repaired': the runtime set re-emitted from a repair candidate (lift, stageRepair, reloadStaged), as `sitelooper repair` stages it
+  for (const style of ['runtime', 'readable', 'repaired'] as const) {
     it(`${style}: with declared outputs, flow.run() returns them by name, the rest under observed, credentials scrubbed`, () => {
       const read = (label: string, selector: string) => ({ tool: 'read', args: { what: 'text', target: selector }, label, locators: { target: [{ kind: 'css', selector }] } });
       const spec = flow();
@@ -150,12 +153,17 @@ d('the flow fixture under plain Playwright', () => {
       spec.steps[0].segments[0].steps.push(read('heading', 'h1') as never, read('title', 'li a') as never, read('api_key', 'h1') as never);
       const flowFile = path.join(dir, 'tickets.flow.ts');
       if (style === 'runtime') writeFlowSet(flowFile, emitFlowFile(spec, { tier: 'plain' }).files);
+      else if (style === 'repaired') {
+        const lifted = liftFlowFile(emitFlowFile(spec, { tier: 'plain' }).source).spec;
+        const candidate = reloadStaged(stageRepair(lifted, path.join(dir, 'repair'))).spec;
+        writeFlowSet(flowFile, emitFlowFile(candidate, { tier: 'plain' }).files);
+      }
       else fs.writeFileSync(flowFile, emitReadableFlowFile(spec, { compilerVersion: 'test', bundleRelPath: null }).source);
       fs.writeFileSync(path.join(dir, 'tickets.spec.ts'), emitSpecFile(spec).replace('  // Your assertions.', [
         "  expect(outputs.heading).toBe('Tickets');",
         "  expect(outputs.observed['01-create.title']).toBe('T-out');",
         "  expect(Object.keys(outputs.observed).some((k) => k.endsWith('api_key'))).toBe(false);",
-        ...(style === 'runtime' ? ['  expect(Array.isArray(flow.drift) && Array.isArray(flow.warnings) && Array.isArray(flow.echoed)).toBe(true);'] : []),
+        ...(style !== 'readable' ? ['  expect(Array.isArray(flow.drift) && Array.isArray(flow.warnings) && Array.isArray(flow.echoed)).toBe(true);'] : []),
         '  // Your assertions.',
       ].join('\n')));
       const r = playwright({ NAME: 'T-out' });
