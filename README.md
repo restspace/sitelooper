@@ -75,7 +75,7 @@ sitelooper doctor        # shows the provider and models it will use, and why
 sitelooper init          # writes sitelooper.config.json
 ```
 
-Record one logical outcome per instruction. Use `{{env:NAME}}` for credentials, and declare
+<!-- fragment:one-outcome -->Record one logical, verifiable outcome per `do`; do not pack unrelated checks into one instruction. Put deterministic sub-actions (navigation, screenshots, spot-checks) on `open`, `peek` and `screenshot`, which need no model.<!-- /fragment:one-outcome --> Use `{{env:NAME}}` for credentials, and declare
 values that should change between runs with `var`. Here, `demo` becomes a `{{runid}}` slot:
 
 ```sh
@@ -344,8 +344,7 @@ to stderr. For multiline instructions, use `do --instruction-file <file>` or `do
 time cap it also returns `actions`, the tool calls that ran, so a caller can check state before
 resuming. Snapshots, retries and tool chatter stay inside the daemon.
 
-Exit codes: `0` success, `1` agent/recording failure, `2` invalid input, `3` replay convergence
-failure, `4` compiled-spec/readiness failure.
+<!-- fragment:exit-codes -->Exit codes: `0` success; `1` agent or recording failure (an instruction failed or was blocked); `2` unavailable (missing browser, model key, Playwright, network or setup); `3` replay did not converge; `4` compiled spec or readiness failed; `5` invalid usage (unknown or missing argument or flag, bad value, invalid config).<!-- /fragment:exit-codes -->
 
 ### Claude Code plugin
 

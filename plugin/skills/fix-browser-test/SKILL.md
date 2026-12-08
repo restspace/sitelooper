@@ -108,3 +108,5 @@ PR, include the `.flow.ts` diff and use the change list to explain it.
 - `repair <flow> --dry-run` previews without writing but still runs against the app. Direct
   `repair <flow>` (no `--propose`) writes after convergence and checks the spec. Prefer
   `--propose` when the user will review the result.
+
+<!-- fragment:exit-codes -->Exit codes: `0` success; `1` agent or recording failure (an instruction failed or was blocked); `2` unavailable (missing browser, model key, Playwright, network or setup); `3` replay did not converge; `4` compiled spec or readiness failed; `5` invalid usage (unknown or missing argument or flag, bad value, invalid config).<!-- /fragment:exit-codes -->
