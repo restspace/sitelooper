@@ -165,11 +165,24 @@ d('sitelooper assert, end to end', () => {
     expect(compiled.diagnostics.filter((x) => x.severity === 'error')).toEqual([]);
     expect(compiled.refused).toBe(false);
     expect(compiled.compileBlockers).toEqual([]);
-    const source = fs.readFileSync(compiled.flowFile!, 'utf8');
-    const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace("from '@playwright/test'", "from './pw-shim.mjs'");
-    const file = path.join(emitDir, `${flowName}.flow.mjs`);
-    fs.writeFileSync(file, js);
-    return (await import(`file://${file.split(path.sep).join('/')}`)) as FlowModule;
+    // A runtime flow is a set (flow, data, shared runtime): transpile every file
+    // it imports into emitDir, keeping the layout, so the flow loads as written.
+    const { flowSetSources } = await import('../src/spec/flow-set.js');
+    const srcDir = path.dirname(compiled.flowFile!);
+    const shim = path.join(emitDir, 'pw-shim.mjs');
+    let entry = '';
+    for (const { file: src, source } of flowSetSources(compiled.flowFile!)) {
+      const out = path.join(emitDir, path.relative(srcDir, src).replace(/\.ts$/, '.mjs'));
+      const toShim = path.relative(path.dirname(out), shim).split(path.sep).join('/');
+      const js = ts
+        .transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
+        .outputText.replace(/from '@playwright\/test'/g, `from '${toShim.startsWith('.') ? toShim : `./${toShim}`}'`)
+        .replace(/from '(\.{1,2}\/[^']+?)'/g, (m, spec: string) => (/\.m?js$/.test(spec) ? m : `from '${spec}.mjs'`));
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, js);
+      if (!entry) entry = out;
+    }
+    return (await import(`file://${entry.split(path.sep).join('/')}`)) as FlowModule;
   };
 
   /** The artifact's own runFlow in a fresh browser, on the page as `pageMode` serves it: the Error it threw (or null) and the drift it filed. */
