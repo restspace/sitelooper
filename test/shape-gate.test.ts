@@ -276,6 +276,10 @@ const ALLOWLIST: Record<string, { hits: string[]; answers: string }> = {
     answers: 'splits a stored url pattern at its scheme (syntax) to rewrite an app-minted path position; which position is minted is decided by recording evidence, never by its shape',
   },
   'src/execution/fingerprint.ts': { hits: ['[0-9a-f]{6'], answers: 'CLASS_HASH_HEX_RUN, page-side (decision 3C)' },
+  'src/cli/help.ts': { hits: ['[a-z0-9_]*'], answers: 'documents the declared output key syntax in do --help (prose, syntax)' },
+  'src/spec/emit-split.ts': { hits: ['[0-9a-f]{8'], answers: 'the shared runtime file name runtime-<8 hex> (content hash syntax)' },
+  'src/spec/flow-set.ts': { hits: ['[0-9a-f]{8'], answers: 'reads the runtime-<8 hex> import line of a flow file (content hash syntax)' },
+  'src/spec/proposal.ts': { hits: ['[0-9a-f]{8'], answers: 'recognises a staged candidate file name <name>.proposal-<8 hex>.flow.ts (syntax)' },
   'src/spec/converge.ts': { hits: ['[0-9a-f]{6'], answers: 'the skill-id syntax s_<6 hex> in an artifact error site ("01-signin s_5fccd8/2: …")' },
   'src/spec/check.ts': { hits: ['[0-9a-f]{6'], answers: 'the skill-id syntax s_<6 hex> in the leading site of an artifact error (messageAnchor)' },
   'src/execution/url.ts': {
@@ -288,8 +292,8 @@ const ALLOWLIST: Record<string, { hits: string[]; answers: string }> = {
     answers: 'GENERATED_ID_HEX_RUN page-side (3C); React useId `_r8b_`, node- and page-side — framework ids, only demoted',
   },
   'src/mcp/tools.ts': {
-    hits: ['[A-Za-z0-9_-]{0', '[A-Za-z0-9_]*', '[A-Za-z0-9_]*', '[A-Za-z0-9._-]*'],
-    answers: 'validates MCP tool inputs (session, variable and flow names) before they become CLI arguments (syntax)',
+    hits: ['[A-Za-z0-9_-]{0', '[A-Za-z0-9_]*', '[A-Za-z0-9_]*', '[A-Za-z0-9._-]*', '[A-Za-z0-9._-]*', '[a-z0-9_]*'],
+    answers: 'validates MCP tool inputs (session, variable, flow and declared output names) before they become CLI arguments (syntax)',
   },
   'src/shared/paths.ts': { hits: ['[A-Za-z0-9_-]{1'], answers: 'validates a session/file name (syntax)' },
   'src/shared/secrets.ts': { hits: ['[A-Za-z0-9_]*'], answers: 'parses {{env:NAME}} (syntax)' },
