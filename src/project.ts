@@ -33,6 +33,8 @@ export interface ProjectConfig {
   outputDir?: string;
   /** Portable procedure bundle used instead of the user-level skill store. */
   snapshotFile?: string;
+  /** Where per-flow bundles live: one `<bundleDir>/<name>.json` per flow. Default `.sitelooper/flows`. */
+  bundleDir?: string;
   /**
    * The style `compile`/`build` write a NEW flow file in: `runtime` (the
    * self-healing file, the default) or `readable` (plain Playwright code).
@@ -41,12 +43,13 @@ export interface ProjectConfig {
   style?: 'readable' | 'runtime';
 }
 
-export interface ResolvedProjectConfig extends Omit<ProjectConfig, 'vars' | 'playwright' | 'outputDir' | 'snapshotFile' | 'negativeSpec' | 'style'> {
+export interface ResolvedProjectConfig extends Omit<ProjectConfig, 'vars' | 'playwright' | 'outputDir' | 'snapshotFile' | 'bundleDir' | 'negativeSpec' | 'style'> {
   file: string | null;
   root: string;
   playwright: { config?: string; project?: string };
   outputDir: string;
   snapshotFile: string;
+  bundleDir: string;
   negativeSpec?: string;
   requiredVars: string[];
   vars: Record<string, string>;
@@ -123,6 +126,7 @@ function parseConfig(raw: unknown, file: string): ParsedConfig {
   cfg.negativeSpec = optionalString(input.negativeSpec, 'negativeSpec');
   cfg.outputDir = optionalString(input.outputDir, 'outputDir');
   cfg.snapshotFile = optionalString(input.snapshotFile, 'snapshotFile');
+  cfg.bundleDir = optionalString(input.bundleDir, 'bundleDir');
   if (input.style !== undefined) {
     if (input.style !== 'readable' && input.style !== 'runtime') throw new Error('style must be "readable" or "runtime"');
     cfg.style = input.style;
@@ -214,6 +218,7 @@ export function loadProjectConfig(startDir: string = process.cwd(), explicitFile
     },
     outputDir: resolveFrom(root, cfg.outputDir, path.join('tests', 'sitelooper')),
     snapshotFile: resolveFrom(root, cfg.snapshotFile, path.join('.sitelooper', 'procedures.json')),
+    bundleDir: resolveFrom(root, cfg.bundleDir, path.join('.sitelooper', 'flows')),
     ...(cfg.negativeSpec ? { negativeSpec: resolveFrom(root, cfg.negativeSpec, '') } : {}),
   };
 }

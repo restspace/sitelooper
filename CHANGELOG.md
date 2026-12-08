@@ -17,6 +17,31 @@
 - `init` detects the Playwright config, its `baseURL` and a reset/seed npm script, writes `isolation`, `bundleDir` and `vars`, and prints what it found and what is left. An existing config is exit 5; `--force` overwrites. `--json` lists `detected`.
 - A bare generic key (`SITELOOPER_API_KEY` or config `apiKey`) with no provider named now selects `openrouter` instead of `zhipu`; set `SITELOOPER_PROVIDER=zhipu` to keep the old behaviour. `doctor` says so.
 
+### dx-b
+- Config `bundleDir` (default `.sitelooper/flows`): one bundle per flow at `<bundleDir>/<name>.json`.
+- One flow lookup order for compile, build, rerecord, run, readiness and readable source lines: an
+  existing path, then `<bundleDir>/<name>.json`, then the legacy `snapshotFile` only when it holds that
+  flow, then the user store. The procedures always come from where the flow was found.
+- Fixed: building flow B while `.sitelooper/procedures.json` held flow A used A's bundle as the
+  procedure store and lost every procedure of B (`missing-skill`).
+- `run <flow>` replays a flow found in a bundle with that bundle's procedures, staged in a scratch
+  store; a flow found in the user store replays as before.
+- `stop --save-flow <name>` inside a project also exports `<bundleDir>/<name>.json` and prints its
+  path (`bundle` in `--json`); `--no-export` skips it. Outside a project nothing changes.
+- New `sitelooper record <name> <url> [--session S]`: starts a learning session (default: `<name>`),
+  opens the url and makes it the current session. New `sitelooper save [<name>]`: stops the current
+  session saving its flow (default: the name given to `record`) and clears the current session.
+- Session resolution for every session command: `--session`, then `SITELOOPER_SESSION`, then the
+  current session (`<project>/.sitelooper/current-session`, else `~/.sitelooper/current-session`),
+  then `default`. An implicit current session prints `session: <name>` on stderr. A current session
+  whose daemon has gone is dropped by commands that would start a session.
+- Launch-only flags (`--record`, `--headed`, `--learn`, `--viewport`, `--device`, `--script`) given to
+  a session that is already running print one warning each on stderr, naming the flag and the session
+  and saying to stop it first, and are listed under `warnings` in `--json`. The daemon's ping now
+  reports how it was launched.
+- Exit code 5 (`invalid-usage`) for the new usage errors (record/save arguments, `--no-export`
+  without `--save-flow`, an invalid session name).
+
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the
   clean runs, the compiled spec is run again with one gesture withheld per run, and each of those

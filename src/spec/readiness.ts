@@ -129,6 +129,8 @@ export interface ReadinessOptions extends SpecCheckOptions {
   evidenceFile?: string;
   /** The project snapshot: where a readable flow file's recording is looked for when its own bundle is missing. */
   snapshotFile?: string;
+  /** The project bundle dir, for a readable file whose source line names no bundle (locateFlow). */
+  bundleDir?: string;
 }
 
 export interface ReadinessRun {
@@ -266,7 +268,7 @@ export function runReadinessCheck(o: ReadinessOptions, check: typeof runSpecChec
   let spec: SpecFlow | null = null;
   if (isReadableFlowFile(source)) {
     try {
-      const lifted = liftReadableFlowFile(flowFile, { snapshotFile: o.snapshotFile });
+      const lifted = liftReadableFlowFile(flowFile, { snapshotFile: o.snapshotFile, bundleDir: o.bundleDir });
       spec = lifted.spec;
       report.warnings.push(...lifted.warnings);
     } catch (error) {
