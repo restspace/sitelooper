@@ -32,6 +32,16 @@ export interface Request {
   args: Record<string, unknown>;
 }
 
+/**
+ * The `do` request's declared outputs (`sitelooper do --output <key>`), read
+ * by the daemon from `args.outputs`. Each key matches DECLARED_OUTPUT_RE
+ * (shared/declared-outputs.ts) and is unique within the session; the
+ * instruction fails when its report leaves one out.
+ */
+export interface DoOutputsArgs {
+  outputs?: string[];
+}
+
 /** Streamed while a command runs (only consumed under --verbose). */
 export interface ProgressFrame {
   id: number;
@@ -45,8 +55,8 @@ export interface ResultFrame {
   ok: boolean;
   /** Present when ok === false. */
   error?: string;
-  /** `infra` errors map to exit code 2 on the CLI side. */
-  errorKind?: 'infra' | 'command';
+  /** `infra` errors map to exit code 2 on the CLI side, `usage` errors (a refused argument, e.g. a declared output already declared in the session) to 5. */
+  errorKind?: 'infra' | 'command' | 'usage';
   data?: unknown;
 }
 

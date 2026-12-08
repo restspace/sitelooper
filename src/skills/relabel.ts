@@ -95,6 +95,36 @@ export function runValueKeyRenames(entries: readonly RecordedEntry[], runValues:
   return plan;
 }
 
+/**
+ * `plan` without any rename of a key its instruction DECLARED (`sitelooper do
+ * --output <key>`, RecordedInstruction.declaredOutputs), and without a rename
+ * onto one. A declared key is the caller's stable name: a user spec reads it,
+ * and no pass may rename it. Mutates and returns `plan`; the dropped renames
+ * are listed for the log.
+ */
+export function withoutDeclaredRenames(plan: RelabelPlan, entries: readonly RecordedEntry[]): { plan: RelabelPlan; dropped: string[] } {
+  const declared = new Map<number, Set<string>>();
+  let index = 0;
+  for (const e of entries) {
+    if (e.k !== 'instruction') continue;
+    // Counted as relabelCases and applyRelabelToEntries count: every instruction entry.
+    index++;
+    if (e.declaredOutputs?.length) declared.set(index, new Set(e.declaredOutputs));
+  }
+  const dropped: string[] = [];
+  for (const [i, renames] of plan) {
+    const keys = declared.get(i);
+    if (!keys) continue;
+    for (const [from, to] of Object.entries(renames)) {
+      if (!keys.has(from) && !keys.has(to)) continue;
+      delete renames[from];
+      dropped.push(`i${i}.${from} -> ${to}: declared output`);
+    }
+    if (!Object.keys(renames).length) plan.delete(i);
+  }
+  return { plan, dropped };
+}
+
 export function relabelCases(entries: RecordedEntry[]): RelabelCase[] {
   const out: RelabelCase[] = [];
   let index = 0;

@@ -122,6 +122,12 @@ export interface FlowStep {
   params?: Record<string, string>;
   /** Report values this step produced, named, so later steps can reference them. */
   outputs: string[];
+  /**
+   * The output keys the caller declared for this step (`sitelooper do
+   * --output <key>`): stable names a compiled spec types unprefixed
+   * (spec/emit.ts), which no relabel pass renames. Absent when none were.
+   */
+  declaredOutputs?: string[];
   /** Values observed at record time, kept for reference and as soft assertions. */
   recorded: Record<string, string>;
   /**
@@ -655,6 +661,7 @@ export function buildFlow(
       ...(g.report?.skill ? { skill: g.report.skill } : {}),
       ...(params ? { params } : {}),
       outputs,
+      ...(!asserting && g.instruction.declaredOutputs?.length ? { declaredOutputs: [...g.instruction.declaredOutputs] } : {}),
       recorded: asserting ? {} : (g.report?.values ?? {}),
       ...(g.adopted ? { adopted: true } : {}),
       ...(asserting ? { kind: 'assert' as const } : {}),

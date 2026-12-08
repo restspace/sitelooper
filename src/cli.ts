@@ -53,6 +53,7 @@ import {
 } from './spec/rerecord.js';
 import os from 'node:os';
 import { shellExpansionRefusal } from './shared/shell-expansion.js';
+import { parseDeclaredOutputs } from './shared/declared-outputs.js';
 
 const USAGE = `sitelooper ? author browser tests with an agent; run compiled tests with Playwright
 
@@ -210,6 +211,7 @@ function parseArgv(argv: string[]): ParsedArgs {
     'propose',
     'report',
     'style',
+    'output',
   ]);
   /**
    * Every flag that takes no value. Unknown options are rejected rather than
@@ -542,8 +544,8 @@ function emitCommandJson(data: object): void {
   emitJson(data, activeCommand, outcome);
 }
 
-function fail(message: string, code: 1 | 2 = 2): never {
-  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: code === 2 ? 'unavailable' : 'failed', message } }, 'command', code === 2 ? 'unavailable' : 'failed');
+function fail(message: string, code: 1 | 2 | 5 = 2): never {
+  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: code === 5 ? 'invalid-usage' : code === 2 ? 'unavailable' : 'failed', message } }, 'command', code === 5 ? 'invalid' : code === 2 ? 'unavailable' : 'failed');
   console.error(`sitelooper: ${message}`);
   process.exit(code);
 }
@@ -598,6 +600,15 @@ async function main(): Promise<void> {
   // command, before anything runs or is recorded; see shared/shell-expansion.ts.
   const shellRefusal = flags.has('allow-shell-path') ? null : shellExpansionRefusal(process.argv.slice(2), instructionText);
   if (shellRefusal) fail(shellRefusal, 2);
+  // `do --output <key>`: declared output keys (shared/declared-outputs.ts),
+  // repeatable or a comma list. Checked before any daemon is started.
+  let declaredOutputs: string[] = [];
+  if (flags.has('output')) {
+    if (command !== 'do') fail(command === 'assert' ? '--output is for do: an assertion publishes no values' : '--output is supported by do only', 5);
+    const declared = parseDeclaredOutputs(process.argv.slice(2));
+    if ('error' in declared) fail(declared.error, 5);
+    declaredOutputs = declared.keys;
+  }
 
   // Commands that don't need (or must not start) a daemon:
   if (command === 'init') {
@@ -763,10 +774,11 @@ async function main(): Promise<void> {
             baseUrl: flags.get('base-url') || undefined,
             fallbackModel: flags.get('fallback-model') || undefined,
             escalate: flags.has('no-escalate') ? false : undefined,
+            ...(declaredOutputs.length ? { outputs: declaredOutputs } : {}),
           },
           onProgress,
         );
-        if (!res.ok) fail(res.error ?? 'unknown error', res.errorKind === 'infra' ? 2 : 1);
+        if (!res.ok) fail(res.error ?? 'unknown error', res.errorKind === 'usage' ? 5 : res.errorKind === 'infra' ? 2 : 1);
         const data = res.data as {
           report: Report;
           turns: number;
