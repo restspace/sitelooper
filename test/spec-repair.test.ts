@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SkillStore } from '../src/skills/store.js';
 import type { SpecFlow, SpecSegment, SpecStep } from '../src/spec/ir.js';
+import { commandHelpText, overviewText } from '../src/cli/help.js';
 import { carryFingerprints, carryRecipeSnapshot, flowToSpec } from '../src/spec/ir.js';
 import { FINGERPRINT_DIMS } from '../src/execution/fingerprint.js';
 import { emitFlowFile } from '../src/spec/emit.js';
@@ -528,7 +529,7 @@ describe('cli: repair command wiring', () => {
   const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
 
   it('documents the command in USAGE', () => {
-    expect(cliSource).toContain('repair <name.flow.ts> --propose <proposal.json>');
+    expect(commandHelpText('repair')).toContain('repair <name.flow.ts> [--propose <proposal.json>]');
   });
 
   it('takes --converge as a value flag', () => {
@@ -543,9 +544,9 @@ describe('cli: repair command wiring', () => {
     expect(dispatch).toBeLessThan(spawnPoint);
   });
 
-  it('refuses a hand-edited file with the contracted message and exit 2', () => {
+  it('refuses a hand-edited file with the contracted message and exit 5', () => {
     expect(cliSource).toMatch(
-      /this file was edited by hand or is not a sitelooper flow file; refusing to repair[\s\S]{0,40}, 2\)/,
+      /this file was edited by hand or is not a sitelooper flow file; refusing to repair[\s\S]{0,40}, 5\)/,
     );
   });
 
@@ -1336,8 +1337,8 @@ describe('cli: --check-spec and the check command', () => {
   const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
 
   it('documents exit 4 and the check command in USAGE', () => {
-    expect(cliSource).toContain('check <name.flow.ts>');
-    expect(cliSource).toContain('4 compiled spec or readiness failed');
+    expect(commandHelpText('check')).toContain('check <name.flow.ts>');
+    expect(overviewText()).toContain('4  compiled spec or readiness failed');
   });
 
   it('takes --check-spec as a boolean flag and dispatches check without a daemon', () => {

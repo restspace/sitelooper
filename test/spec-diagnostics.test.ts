@@ -105,7 +105,7 @@ describe('flowToSpec: diagnostics over the published fwod34 flow', () => {
   it('keeps the legacy warning strings, in the same order, as diagnosticLine', () => {
     expect(warnings).toEqual(diagnostics.map(diagnosticLine));
     expect(warnings).toContain(
-      `step ${DEMOTED_STEP} compiles a demoted skill (${DEMOTED_SKILL}) — its last replays failed at the same step`,
+      `step ${DEMOTED_STEP} compiles a demoted procedure (${DEMOTED_SKILL}) — its last replays failed at the same step`,
     );
   });
 
@@ -279,12 +279,12 @@ describe('compileFlow: a demoted pin refuses to write', () => {
     expect(result.refused).toBe(false);
     expect(result.flowFile).toBe(path.join(out, 'fwod34.flow.ts'));
     const source = fs.readFileSync(result.flowFile!, 'utf8');
-    expect(source).toContain(`// error ${DEMOTED_STEP}: it is pinned to the demoted skill ${DEMOTED_SKILL}`);
+    expect(source).toContain(`// error ${DEMOTED_STEP}: it is pinned to the demoted procedure ${DEMOTED_SKILL}`);
     expect(source).toContain(`// fix: sitelooper rerecord ${FWOD34} ${DEMOTED_STEP}`);
     // and the step's own failure says it too. The click was recorded on the form it started on
     // (`id=21` where the segment's start says `id=:id`: one page), so it is no navigation and has
     // no fallback to its recorded url (recover.ts recordedAsNavigation).
-    expect(source).toContain(`'08-open s_c86522/1 target', { stayOnOrigin: 'http://127.0.0.1:8069', waitMs: RESOLVE_WAIT_MS }, { drift: run.drift }, 'it is pinned to the demoted skill s_c86522`);
+    expect(source).toContain(`'08-open s_c86522/1 target', { stayOnOrigin: 'http://127.0.0.1:8069', waitMs: RESOLVE_WAIT_MS }, { drift: run.drift }, 'it is pinned to the demoted procedure s_c86522`);
   });
 });
 

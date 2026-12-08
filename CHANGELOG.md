@@ -99,6 +99,22 @@
   Before, a replay could leave before an autosave timer fired: every step passed and the value was
   never stored. Saves answered more than 10 seconds after the step are not waited for.
 
+### dx-c
+- New exit code `5`: invalid usage (unknown or missing argument or flag, bad flag value, refused
+  option combination, unknown command). `--json` reports `error.code: "invalid-usage"` and
+  `outcome: "invalid"`. These cases used to exit `2`, which now means only unavailable (missing
+  browser, model key, Playwright, network or setup).
+- `sitelooper --help` is a grouped one-line-per-command overview; `sitelooper <command> --help` and
+  `sitelooper help <command>` print that command in full. Help is ASCII only (it printed `?` on
+  Windows consoles).
+- `procedures` is the name for `skills` (still accepted, hidden); `SITELOOPER_PROCEDURES_DIR` is the
+  same store as `SITELOOPER_SKILLS_DIR`. Messages say "procedure" and "bundle".
+- `verify <name.flow.ts>` is `check --ready`. `debug script` and `debug repair-procedures` are the new
+  homes of `script` and `skills repair`; `session stop` is a hidden alias of `stop`.
+- Shared doc text (exit codes, credential markers, run id as its own word, one outcome per step) lives
+  in `docs/fragments/`; `node scripts/sync-docs.mjs` (`--check` in CI) copies it into the README, docs
+  and plugin skills and writes the exit codes help prints.
+
 ### Recording
 - The recording agent can declare a fix-up: a repair to something an earlier step left wrong, such
   as deleting a duplicate row. It calls `fixup` with a reason and a check that is true because of

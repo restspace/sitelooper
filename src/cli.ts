@@ -168,6 +168,9 @@ Global options:
 Exit codes: 0 success ? 1 agent/recording failure ? 2 unavailable/invalid input
             ? 3 replay did not converge ? 4 compiled spec or readiness failed`;
 
+/** A mistake in the command line itself: exit 5 (invalid usage). */
+class UsageError extends Error {}
+
 interface ParsedArgs {
   command: string;
   positional: string[];
@@ -267,7 +270,7 @@ function parseArgv(argv: string[]): ParsedArgs {
         flags.set(name, true);
       } else {
         const known = [...valueFlags, ...booleanFlags].sort();
-        throw new Error(`unknown option "--${name}". Known options: ${known.map((f) => `--${f}`).join(' ')}`);
+        throw new UsageError(`unknown option "--${name}". Known options: ${known.map((f) => `--${f}`).join(' ')}`);
       }
     } else {
       positional.push(arg);
@@ -542,8 +545,11 @@ function emitCommandJson(data: object): void {
   emitJson(data, activeCommand, outcome);
 }
 
-function fail(message: string, code: 1 | 2 = 2): never {
-  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: code === 2 ? 'unavailable' : 'failed', message } }, 'command', code === 2 ? 'unavailable' : 'failed');
+function fail(message: string, code: 1 | 2 | 5 = 2): never {
+  if (process.argv.includes('--json') && !jsonWritten) {
+    const kind = code === 5 ? 'invalid' : code === 2 ? 'unavailable' : 'failed';
+    emitJson({ error: { code: code === 5 ? 'invalid-usage' : kind, message } }, 'command', kind);
+  }
   console.error(`sitelooper: ${message}`);
   process.exit(code);
 }
@@ -558,7 +564,20 @@ function printResult(res: ResultFrame, json: boolean): unknown {
 
 async function main(): Promise<void> {
   aliasLegacyEnv(); // honor legacy BROWSER_PILOT_* env vars — see paths.ts
-  const { command, positional, flags } = parseArgv(process.argv.slice(2));
+  const parsed = parseArgv(process.argv.slice(2));
+  let { command, positional } = parsed;
+  const { flags } = parsed;
+  // Hidden aliases and new homes: `debug script` is `script`; `session stop` is `stop`.
+  if (command === 'debug' && positional[0] === 'script') {
+    command = 'script';
+    positional = positional.slice(1);
+  } else if (command === 'session' && positional[0] === 'stop') {
+    command = 'stop';
+    positional = positional.slice(1);
+  }
+  if (command === 'debug' && positional[0] !== 'repair-procedures' && !flags.has('help')) {
+    fail(`unknown subcommand "debug ${positional[0] ?? ''}" (try: debug script, debug repair-procedures)`, 5);
+  }
   activeCommand = command;
   if (flags.has('version') || command === 'version') {
     console.log(compilerProvenance().version);
@@ -570,8 +589,12 @@ async function main(): Promise<void> {
     return;
   }
   if (!command || flags.has('help') || command === 'help') {
-    console.log(USAGE);
-    process.exit(command ? 0 : 2);
+    const { helpText } = await import('./cli/help.js');
+    const topic = command === 'help' ? positional[0] : command && command !== 'help' ? command : undefined;
+    const text = helpText(topic);
+    if (text === null) fail(`no help for "${topic}"; run sitelooper --help for the list of commands`, 5);
+    console.log(text);
+    process.exit(command || flags.has('help') ? 0 : 5);
   }
 
   const session = validateSessionName(String(flags.get('session') ?? 'default'));
@@ -581,14 +604,14 @@ async function main(): Promise<void> {
   // token accounting, so it composes with --json (JSON stays clean on stdout).
   const onProgress = verbose || flags.has('progress') ? (m: string) => console.error(`  · ${m}`) : undefined;
 
-  if (flags.has('force')) fail('--force was split: use --allow-demoted to permit a demoted pin, or --overwrite-spec to replace your spec', 2);
+  if (flags.has('force')) fail('--force was split: use --allow-demoted to permit a demoted pin, or --overwrite-spec to replace your spec', 5);
   let instructionText: string | undefined;
   if (flags.has('instruction-file') || flags.has('stdin')) {
-    if (!['do', 'assert', 'rerecord'].includes(command)) fail('--instruction-file and --stdin are supported by do, assert and rerecord', 2);
-    if (flags.has('instruction-file') && flags.has('stdin')) fail('choose --instruction-file or --stdin', 2);
-    if (((command === 'do' || command === 'assert') && positional.length) || flags.has('instruction')) fail('supply the instruction only once', 2);
+    if (!['do', 'assert', 'rerecord'].includes(command)) fail('--instruction-file and --stdin are supported by do, assert and rerecord', 5);
+    if (flags.has('instruction-file') && flags.has('stdin')) fail('choose --instruction-file or --stdin', 5);
+    if (((command === 'do' || command === 'assert') && positional.length) || flags.has('instruction')) fail('supply the instruction only once', 5);
     const instruction = fs.readFileSync(flags.has('stdin') ? 0 : String(flags.get('instruction-file')), 'utf8').trim();
-    if (!instruction) fail('instruction input is empty', 2);
+    if (!instruction) fail('instruction input is empty', 5);
     instructionText = instruction;
     if (command === 'do' || command === 'assert') positional.push(instruction);
     else flags.set('instruction', instruction);
@@ -597,7 +620,7 @@ async function main(): Promise<void> {
   // "total $0.00" in double quotes was recorded as "total /bin/sh.00". Every
   // command, before anything runs or is recorded; see shared/shell-expansion.ts.
   const shellRefusal = flags.has('allow-shell-path') ? null : shellExpansionRefusal(process.argv.slice(2), instructionText);
-  if (shellRefusal) fail(shellRefusal, 2);
+  if (shellRefusal) fail(shellRefusal, 5);
 
   // Commands that don't need (or must not start) a daemon:
   if (command === 'init') {
@@ -609,12 +632,12 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'flow' && positional[0] === 'export') {
-    if (!positional[1] || !flags.get('out')) fail('usage: flow export <flow> --out <bundle.json>', 2);
+    if (!positional[1] || !flags.get('out')) fail('usage: flow export <flow> --out <bundle.json>', 5);
     const outFile = path.resolve(String(flags.get('out')));
     const result = exportFlowBundle(positional[1], { outFile });
     if (json) emitJson(result, 'recorded', result.missingSkills.length ? 'blocked' : 'exported');
     else console.log(`exported ${outFile}`);
-    if (result.missingSkills.length) fail(`snapshot is incomplete; missing procedures: ${result.missingSkills.join(', ')}`, 2);
+    if (result.missingSkills.length) fail(`bundle is incomplete; missing procedures: ${result.missingSkills.join(', ')}`, 2);
     return;
   }
   if (command === 'build') {
@@ -622,7 +645,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'repair' && positional[0] === 'apply') {
-    if (!positional[1]) fail('usage: repair apply <proposal.json>', 2);
+    if (!positional[1]) fail('usage: repair apply <proposal.json>', 5);
     const result = applyProposal(positional[1]);
     if (json) emitJson(result, 'repair', 'applied');
     else console.log(`applied ${result.target}; no browser executions`);
@@ -630,7 +653,7 @@ async function main(): Promise<void> {
   }
   if (command === 'config' && positional[0] === 'set') {
     const [, key, value] = positional;
-    if (!key || value === undefined) fail('usage: config set <provider|model|fallbackModel|baseUrl|apiKey|jev|jevApiKey|jevModel|vision|visionAuto> <value>', 2);
+    if (!key || value === undefined) fail('usage: config set <provider|model|fallbackModel|baseUrl|apiKey|jev|jevApiKey|jevModel|vision|visionAuto> <value>', 5);
     const merged = writeGlobalConfig({ [key]: value });
     const shown = { ...merged, ...(merged.apiKey ? { apiKey: '***' } : {}), ...(merged.jevApiKey ? { jevApiKey: '***' } : {}) };
     console.log(`${globalConfigPath()}: ${JSON.stringify(shown)}`);
@@ -641,11 +664,17 @@ async function main(): Promise<void> {
     const { runDoctor } = await import('./doctor.js');
     process.exit(await runDoctor(json));
   }
-  if (command === 'skills' && positional[0] === 'repair') {
+  // `procedures` is the user-facing name of `skills` (kept as a hidden alias);
+  // `debug repair-procedures` is the new home of `skills repair`.
+  if (command === 'debug' && positional[0] === 'repair-procedures') {
     await repairCommand(positional, flags, json);
     return;
   }
-  if (command === 'skills') {
+  if ((command === 'skills' || command === 'procedures') && positional[0] === 'repair') {
+    await repairCommand(positional, flags, json);
+    return;
+  }
+  if (command === 'skills' || command === 'procedures') {
     skillsCommand(positional, flags, json);
     return;
   }
@@ -661,6 +690,11 @@ async function main(): Promise<void> {
     await repairFlowCommand(positional, flags, json, onProgress);
     return;
   }
+  if (command === 'verify') {
+    flags.set('ready', true);
+    checkSpecCommand(positional, flags, json, onProgress);
+    return;
+  }
   if (command === 'check') {
     checkSpecCommand(positional, flags, json, onProgress);
     return;
@@ -670,7 +704,7 @@ async function main(): Promise<void> {
     return;
   }
   if (command === 'session') {
-    if (positional[0] !== 'list') fail(`unknown subcommand "session ${positional[0] ?? ''}" (try: session list)`);
+    if (positional[0] !== 'list') fail(`unknown subcommand "session ${positional[0] ?? ''}" (try: session list)`, 5);
     await listSessions(json);
     return;
   }
@@ -729,7 +763,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const requestedBrowser = await applyBrowserFlags(flags, command === 'run' ? positional[0] : undefined).catch((err) => fail((err as Error).message, 2));
+  const requestedBrowser = await applyBrowserFlags(flags, command === 'run' ? positional[0] : undefined).catch((err) => fail((err as Error).message, 5));
   const conn = await connectOrSpawn(session, {
     headed: flags.has('headed'),
     record: flags.has('record'),
@@ -749,7 +783,7 @@ async function main(): Promise<void> {
       case 'assert': {
         const asserting = command === 'assert';
         const instruction = positional.join(' ').trim();
-        if (!instruction) fail(asserting ? 'assert requires a condition sentence' : 'do requires an instruction', 2);
+        if (!instruction) fail(asserting ? 'assert requires a condition sentence' : 'do requires an instruction', 5);
         const res = await request(
           conn,
           asserting ? 'assert' : 'do',
@@ -825,7 +859,7 @@ async function main(): Promise<void> {
           if (data.skill?.invoked) {
             const k = data.skill;
             console.log(
-              `  skill: ${k.tier === 'A' ? 'replayed without the model' : 'replayed'} ${k.invoked} ${k.stepsReplayed}/${k.stepsTotal} steps${k.repaired ? ' — agent repaired the rest' : ''}${k.refused ? ' (refused)' : ''}`,
+              `  procedure: ${k.tier === 'A' ? 'replayed without the model' : 'replayed'} ${k.invoked} ${k.stepsReplayed}/${k.stepsTotal} steps${k.repaired ? ' — agent repaired the rest' : ''}${k.refused ? ' (refused)' : ''}`,
             );
           }
           if (data.learned) {
@@ -880,7 +914,7 @@ async function main(): Promise<void> {
       case 'var': {
         const spec = positional.join(' ');
         const eq = spec.indexOf('=');
-        if (eq < 1) fail('usage: var <name>=<value>', 2);
+        if (eq < 1) fail('usage: var <name>=<value>', 5);
         const data = printResult(await request(conn, 'var', { name: spec.slice(0, eq).trim(), value: spec.slice(eq + 1) }), json) as { vars: Record<string, string> };
         if (!json) console.log(`vars: ${Object.entries(data.vars).map(([k, v]) => `${k}=${v}`).join(', ')}`);
         break;
@@ -888,7 +922,7 @@ async function main(): Promise<void> {
 
       case 'run': {
         const flowName = positional[0];
-        if (!flowName) fail('run requires a flow name (see: flow list)', 2);
+        if (!flowName) fail('run requires a flow name (see: flow list)', 5);
         const vars: Record<string, string> = {};
         // --var k=v may repeat; parseArgv keeps only the last, so re-scan argv.
         for (let i = 0; i < process.argv.length - 1; i++) {
@@ -936,7 +970,7 @@ async function main(): Promise<void> {
       }
 
       case 'open': {
-        if (!positional[0]) fail('open requires a URL', 2);
+        if (!positional[0]) fail('open requires a URL', 5);
         const data = printResult(await request(conn, 'open', { url: positional[0] }, onProgress), json) as {
           url: string;
           title: string;
@@ -947,7 +981,7 @@ async function main(): Promise<void> {
 
       case 'brief': {
         const file = positional[0];
-        if (!file || !fs.existsSync(file)) fail(`brief requires an existing file (got: ${file ?? 'nothing'})`, 2);
+        if (!file || !fs.existsSync(file)) fail(`brief requires an existing file (got: ${file ?? 'nothing'})`, 5);
         const text = fs.readFileSync(path.resolve(file), 'utf8');
         const data = printResult(await request(conn, 'brief', { text, append: flags.has('append') }), json) as {
           briefingChars: number;
@@ -958,7 +992,7 @@ async function main(): Promise<void> {
 
       case 'note': {
         const text = positional.join(' ').trim();
-        if (!text) fail('note requires text', 2);
+        if (!text) fail('note requires text', 5);
         const data = printResult(await request(conn, 'note', { text }), json) as { notes: number };
         if (!json) console.log(`noted (${data.notes} notes in session)`);
         break;
@@ -1024,7 +1058,7 @@ async function main(): Promise<void> {
       }
 
       default:
-        fail(`unknown command "${command}"\n\n${USAGE}`, 2);
+        fail(`unknown command "${command}"; run sitelooper --help for the commands`, 5);
     }
   } finally {
     conn.destroy();
@@ -1094,14 +1128,14 @@ function skillsCommand(positional: string[], flags: Map<string, string | boolean
     }
     case 'show': {
       const id = positional[1];
-      if (!id) fail('usage: skills show <id>', 2);
+      if (!id) fail('usage: procedures show <id>', 5);
       const s = store.get(id);
       if (!s) {
         // `get` excludes a procedure this build refuses, so "no skill" would
         // send someone looking for a file that is sitting right there.
         const refused = store.unreadable.find((u) => u.id === id);
         if (refused) fail(`${id} ${refused.why} (${refused.file})`, 1);
-        fail(`no skill ${id}`, 1);
+        fail(`no procedure ${id}`, 1);
       }
       if (json) {
         console.log(JSON.stringify(s, null, 2));
@@ -1148,8 +1182,8 @@ function skillsCommand(positional: string[], flags: Map<string, string | boolean
     }
     case 'rm': {
       const id = positional[1];
-      if (!id) fail('usage: skills rm <id>', 2);
-      if (!store.remove(id)) fail(`no skill ${id}`, 1);
+      if (!id) fail('usage: procedures rm <id>', 5);
+      if (!store.remove(id)) fail(`no procedure ${id}`, 1);
       console.log(`removed ${id}`);
       return;
     }
@@ -1157,15 +1191,15 @@ function skillsCommand(positional: string[], flags: Map<string, string | boolean
       if (flags.has('all')) {
         let n = 0;
         for (const o of store.origins()) n += store.clear(o);
-        console.log(`cleared ${n} skill(s) across all origins`);
+        console.log(`cleared ${n} procedure(s) across all origins`);
         return;
       }
-      if (!origin) fail('usage: skills clear --origin <origin> | --all', 2);
-      console.log(`cleared ${store.clear(origin)} skill(s) for ${origin}`);
+      if (!origin) fail('usage: procedures clear --origin <origin> | --all', 5);
+      console.log(`cleared ${store.clear(origin)} procedure(s) for ${origin}`);
       return;
     }
     default:
-      fail(`unknown subcommand "skills ${sub}" (try: list, show <id>, rm <id>, clear)`, 2);
+      fail(`unknown subcommand "procedures ${sub}" (try: list, show <id>, rm <id>, clear)`, 5);
   }
 }
 
@@ -1210,12 +1244,12 @@ function flowCommand(positional: string[], json: boolean): void {
     console.log(`starts at: ${flow.startUrl}`);
     console.log(flow.vars.length ? `vars: ${flow.vars.join(', ')}` : 'vars: none');
     for (const st of flow.steps) {
-      console.log(`  ${st.id}${st.skill ? ` [${st.skill}]` : ' [no skill]'}${st.outputs.length ? ` → ${st.outputs.join(', ')}` : ''}`);
+      console.log(`  ${st.id}${st.skill ? ` [${st.skill}]` : ' [no procedure]'}${st.outputs.length ? ` → ${st.outputs.join(', ')}` : ''}`);
       console.log(`     ${st.instruction.length > 120 ? st.instruction.slice(0, 120) + '…' : st.instruction}`);
     }
     return;
   }
-  fail(`unknown "flow ${op}" (try: list, show <name>)`, 2);
+  fail(`unknown "flow ${op}" (try: list, show <name>)`, 5);
 }
 
 // --- compile (reads the flow + skill store directly; no daemon involved) ---
@@ -1224,7 +1258,7 @@ function flowCommand(positional: string[], json: boolean): void {
 function styleFlag(flags: Map<string, string | boolean>): SpecStyle | undefined {
   if (!flags.has('style')) return undefined;
   const value = String(flags.get('style') ?? '');
-  if (!isSpecStyle(value)) fail(`--style takes readable or runtime (got ${JSON.stringify(value)})`, 2);
+  if (!isSpecStyle(value)) fail(`--style takes readable or runtime (got ${JSON.stringify(value)})`, 5);
   return value;
 }
 
@@ -1261,10 +1295,10 @@ function fileStyle(file: string): SpecStyle {
 
 async function compileCommand(positional: string[], flags: Map<string, string | boolean>, json: boolean): Promise<void> {
   const flowNameOrPath = positional[0];
-  if (!flowNameOrPath) fail('usage: compile <flow-or-bundle> [--out <dir>] [--allow-demoted] [--overwrite-spec] [--style readable|runtime] [--standalone] [--json]', 2);
+  if (!flowNameOrPath) fail('usage: compile <flow-or-bundle> [--out <dir>] [--allow-demoted] [--overwrite-spec] [--style readable|runtime] [--standalone] [--json]', 5);
   const project = loadProjectConfig();
   const options = { ...compileOptions(flowNameOrPath, flags, project), standalone: flags.has('standalone') };
-  if (options.standalone && options.style !== 'readable') fail('--standalone hands over a readable file: pass --style readable with it', 2);
+  if (options.standalone && options.style !== 'readable') fail('--standalone hands over a readable file: pass --style readable with it', 5);
   let result: ReturnType<typeof compileFlow>;
   try {
     result = compileFlow(flowNameOrPath, options);
@@ -1298,7 +1332,7 @@ async function compileCommand(positional: string[], flags: Map<string, string | 
     const codes = [...new Set(result.diagnostics.filter((d) => d.severity === 'error').map((d) => d.code))];
     fail(
       codes.every((c) => c === 'demoted-pin' || c === 'unproven-pin')
-        ? `refused: a step is pinned to a ${codes.includes('unproven-pin') ? (codes.includes('demoted-pin') ? 'demoted or unproven' : 'unproven') : 'demoted'} skill — see the diagnostics above (--allow-demoted compiles it anyway)`
+        ? `refused: a step is pinned to a ${codes.includes('unproven-pin') ? (codes.includes('demoted-pin') ? 'demoted or unproven' : 'unproven') : 'demoted'} procedure — see the diagnostics above (--allow-demoted compiles it anyway)`
         : `refused: ${codes.join(', ')} — see the diagnostics above`,
       2,
     );
@@ -1327,8 +1361,8 @@ function checkSpecCommand(
   onProgress?: (m: string) => void,
 ): void {
   const file = positional[0];
-  if (!file) fail('usage: check <name.flow.ts> [--var k=v ...] [--reset-cmd "<cmd>"] [--json]', 2);
-  if (!fs.existsSync(file)) fail(`could not read ${file}`, 2);
+  if (!file) fail('usage: check <name.flow.ts> [--var k=v ...] [--reset-cmd "<cmd>"] [--json]', 5);
+  if (!fs.existsSync(file)) fail(`could not read ${file}`, 5);
   if (flags.has('ready')) {
     readinessCommand(file, flags, json, onProgress);
     return;
@@ -1401,12 +1435,12 @@ function readinessCommand(file: string, flags: Map<string, string | boolean>, js
 }
 
 async function buildCommand(positional: string[], flags: Map<string, string | boolean>, json: boolean, onProgress?: (m: string) => void): Promise<void> {
-  if (!positional[0]) fail('usage: build <flow-or-bundle> [--var k=v] [--reset-cmd <cmd> | --fixture-isolation] [--converge [N] | --no-converge] [--rerecord-runs n] [--json]', 2);
+  if (!positional[0]) fail('usage: build <flow-or-bundle> [--var k=v] [--reset-cmd <cmd> | --fixture-isolation] [--converge [N] | --no-converge] [--rerecord-runs n] [--json]', 5);
   const config = loadProjectConfig();
-  if (flags.has('converge') && flags.has('no-converge')) fail('--converge and --no-converge contradict each other', 2);
+  if (flags.has('converge') && flags.has('no-converge')) fail('--converge and --no-converge contradict each other', 5);
   if (flags.has('converge')) {
     const raw = String(flags.get('converge') ?? '');
-    if (raw !== '' && (!Number.isInteger(Number(raw)) || Number(raw) < 1)) fail('--converge takes a positive round count (default 3)', 2);
+    if (raw !== '' && (!Number.isInteger(Number(raw)) || Number(raw) < 1)) fail('--converge takes a positive round count (default 3)', 5);
   }
   let hasModelKey = false;
   try { hasModelKey = Boolean(resolveProviderConfig({ provider: flags.get('provider') ? String(flags.get('provider')) : undefined, model: flags.get('model') ? String(flags.get('model')) : undefined }).apiKey); } catch { /* unknown provider: no usable model */ }
@@ -1478,7 +1512,7 @@ async function convergeBuild(positional: string[], flags: Map<string, string | b
 async function convergeLoop(positional: string[], flags: Map<string, string | boolean>, json: boolean, onProgress: ((m: string) => void) | undefined, maxRounds: number, modelAvailable: boolean): Promise<{ result: Awaited<ReturnType<typeof converge>>; last: ReturnType<typeof compileFlow> | null }> {
   const config = loadProjectConfig();
   const rerecordRuns = flags.has('rerecord-runs') ? Number(flags.get('rerecord-runs')) : 2;
-  if (!Number.isInteger(rerecordRuns) || rerecordRuns < 1) fail('--rerecord-runs takes a positive integer', 2);
+  if (!Number.isInteger(rerecordRuns) || rerecordRuns < 1) fail('--rerecord-runs takes a positive integer', 5);
   const resetCmd = flags.get('reset-cmd') ? String(flags.get('reset-cmd')) : config.resetCommand;
   const say = (m: string) => console.error(m);
   const snapshotFile = fs.existsSync(config.snapshotFile) ? config.snapshotFile : undefined;
@@ -1548,7 +1582,7 @@ async function listSessions(json: boolean): Promise<void> {
   else for (const r of rows) console.log(`${r.session}  ${r.running ? `running (pid ${r.pid})` : 'stopped'}`);
 }
 
-main().catch((err) => fail(err?.message ?? String(err)));
+main().catch((err) => fail(err?.message ?? String(err), err instanceof UsageError ? 5 : 2));
 
 // --- post-session repair (SLOW MODE) ---
 
@@ -1565,7 +1599,7 @@ main().catch((err) => fail(err?.message ?? String(err)));
  */
 async function repairCommand(positional: string[], flags: Map<string, string | boolean>, json: boolean): Promise<void> {
   const file = String(flags.get('drift') ?? positional[1] ?? '');
-  if (!file) fail('usage: skills repair --drift <run-drift.json> [--dry-run] [--model M]', 2);
+  if (!file) fail('usage: debug repair-procedures --drift <run-drift.json> [--dry-run] [--model M]', 5);
   let tickets: DriftTicket[];
   try {
     tickets = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1774,12 +1808,12 @@ async function repairFlowCommand(
   onProgress?: (m: string) => void,
 ): Promise<void> {
   const file = positional[0];
-  if (!file) fail('usage: repair <name.flow.ts> [--var k=v ...] [--out <file>] [--converge <n>] [--reset-cmd "<cmd>"] [--dry-run] [--model M] [--json]', 2);
+  if (!file) fail('usage: repair <name.flow.ts> [--var k=v ...] [--out <file>] [--converge <n>] [--reset-cmd "<cmd>"] [--dry-run] [--model M] [--json]', 5);
   let source: string;
   try {
     source = fs.readFileSync(file, 'utf8');
   } catch (err) {
-    return fail(`could not read ${file}: ${(err as Error).message}`, 2);
+    return fail(`could not read ${file}: ${(err as Error).message}`, 5);
   }
   if (isReadableFlowFile(source)) return repairReadableCommand(file, flags, json, onProgress);
   let before: SpecFlow;
@@ -1787,21 +1821,21 @@ async function repairFlowCommand(
     before = liftFlowFile(source).spec;
   } catch (err) {
     if (err instanceof LiftError) {
-      return fail(`this file was edited by hand or is not a sitelooper flow file; refusing to repair — ${err.message}`, 2);
+      return fail(`this file was edited by hand or is not a sitelooper flow file; refusing to repair — ${err.message}`, 5);
     }
     throw err;
   }
 
   const vars = { ...loadProjectConfig().vars, ...varFlags() };
   const missingVars = before.vars.filter((v) => !(v in vars));
-  if (missingVars.length) fail(`flow "${before.name}" needs --var for: ${missingVars.join(', ')}`, 2);
+  if (missingVars.length) fail(`flow "${before.name}" needs --var for: ${missingVars.join(', ')}`, 5);
   const converge = flags.has('converge') ? Number(flags.get('converge')) : 1;
-  if (!Number.isInteger(converge) || converge < 0) fail('--converge takes a non-negative integer', 2);
+  if (!Number.isInteger(converge) || converge < 0) fail('--converge takes a non-negative integer', 5);
   const dryRun = flags.has('dry-run');
   const resetCmd = flags.get('reset-cmd') ? String(flags.get('reset-cmd')) : loadProjectConfig().resetCommand;
   const proposalFile = flags.get('propose') ? path.resolve(String(flags.get('propose'))) : undefined;
-  if (proposalFile && (dryRun || flags.has('out') || flags.has('no-check-spec'))) fail('--propose cannot be combined with --dry-run, --out or --no-check-spec', 2);
-  if (proposalFile && fs.existsSync(proposalFile)) fail(`proposal already exists: ${proposalFile}`, 2);
+  if (proposalFile && (dryRun || flags.has('out') || flags.has('no-check-spec'))) fail('--propose cannot be combined with --dry-run, --out or --no-check-spec', 5);
+  if (proposalFile && fs.existsSync(proposalFile)) fail(`proposal already exists: ${proposalFile}`, 5);
   const outFile = flags.get('out') ? String(flags.get('out')) : file;
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitelooper-repair-'));
@@ -2037,7 +2071,7 @@ async function repairFlowCommand(
       for (const d of ds) console.error(formatDiagnostic(d));
       printChanges('--- changes (not written) ---', diff);
       console.error(
-        `refusing to write ${outFile}: ${ds.map((d) => d.step).join(', ')} need re-recording, not repair — the run only passed because another skill covered the step`,
+        `refusing to write ${outFile}: ${ds.map((d) => d.step).join(', ')} need re-recording, not repair — the run only passed because another procedure covered the step`,
       );
     }
     process.exit(1);
@@ -2230,9 +2264,9 @@ async function repairFlowCommand(
  */
 async function repairReadableCommand(file: string, flags: Map<string, string | boolean>, json: boolean, onProgress?: (m: string) => void): Promise<void> {
   const refusal = readableRepairRefusal(file, { propose: flags.has('propose'), dryRun: flags.has('dry-run'), out: flags.has('out') });
-  if (refusal) fail(refusal, 2);
+  if (refusal) fail(refusal, 5);
   const rounds = flags.has('converge') ? Number(flags.get('converge')) : 1;
-  if (!Number.isInteger(rounds) || rounds < 1) fail('--converge takes a positive round count on a readable spec', 2);
+  if (!Number.isInteger(rounds) || rounds < 1) fail('--converge takes a positive round count on a readable spec', 5);
   let hasModelKey = false;
   try { hasModelKey = Boolean(resolveProviderConfig({ provider: flags.get('provider') ? String(flags.get('provider')) : undefined, model: flags.get('model') ? String(flags.get('model')) : undefined }).apiKey); } catch { /* unknown provider: no usable model */ }
   const sub = new Map(flags);
@@ -2297,7 +2331,7 @@ async function rerecordFlow(
   const usage =
     'usage: rerecord <flow-name-or-path> <step-id> [--instruction "<text>"] [--var k=v ...] [--runs n] [--reset-cmd "<cmd>"] [--json]';
   const [nameOrPath, stepId] = positional;
-  if (!nameOrPath || !stepId) fail(usage, 2);
+  if (!nameOrPath || !stepId) fail(usage, 5);
 
   const projectConfig = loadProjectConfig();
   const input = resolveRerecordInput(nameOrPath, fs.existsSync(projectConfig.snapshotFile) ? projectConfig.snapshotFile : undefined);
@@ -2306,12 +2340,12 @@ async function rerecordFlow(
   try {
     if (recover) flow = insertOmittedStep(flow, stepId, recover.after, recover.instruction);
   } catch (err) {
-    if (err instanceof RerecordError) return fail(err.message, 2);
+    if (err instanceof RerecordError) return fail(err.message, 5);
     throw err;
   }
 
   const runsWanted = flags.has('runs') ? Number(flags.get('runs')) : 2;
-  if (!Number.isInteger(runsWanted) || runsWanted < 1) fail('--runs takes a positive integer', 2);
+  if (!Number.isInteger(runsWanted) || runsWanted < 1) fail('--runs takes a positive integer', 5);
   const instruction = flags.get('instruction') ? String(flags.get('instruction')) : undefined;
   const resetCmd = flags.get('reset-cmd') ? String(flags.get('reset-cmd')) : loadProjectConfig().resetCommand;
 
@@ -2323,12 +2357,12 @@ async function rerecordFlow(
   try {
     patched = unpinStep(flow, stepId, instruction);
   } catch (err) {
-    if (err instanceof RerecordError) return fail(err.message, 2);
+    if (err instanceof RerecordError) return fail(err.message, 5);
     throw err;
   }
   const vars = { ...loadProjectConfig().vars, ...varFlags() };
   const missingVars = flow.vars.filter((v) => !(v in vars));
-  if (missingVars.length) fail(`flow "${flow.name}" needs --var for: ${missingVars.join(', ')}`, 2);
+  if (missingVars.length) fail(`flow "${flow.name}" needs --var for: ${missingVars.join(', ')}`, 5);
 
   const say = (m: string) => {
     if (json) console.error(m);
