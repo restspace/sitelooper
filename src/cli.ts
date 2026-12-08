@@ -30,7 +30,8 @@ import { diagnosticLine, formatDiagnostic, type Diagnostic } from './spec/diagno
 import { runSpecCheck, type SpecCheckResult } from './spec/check.js';
 import { runReadinessCheck } from './spec/readiness.js';
 import { applyProposal, saveProposal, sourceHash, stageProposal } from './spec/proposal.js';
-import { loadProjectConfig } from './project.js';
+import { loadProjectConfig, ProjectConfigError } from './project.js';
+import { InitExistsError, initReport, runInit } from './cli/init.js';
 import { exportFlowBundle } from './spec/index.js';
 import { resolveRerecordInput, stageRerecordInput, persistRerecordInput, recompileAfterRerecord } from './spec/rerecord-input.js';
 import { isReadableFlowFile } from './spec/lift.js';
@@ -542,8 +543,11 @@ function emitCommandJson(data: object): void {
   emitJson(data, activeCommand, outcome);
 }
 
-function fail(message: string, code: 1 | 2 = 2): never {
-  if (process.argv.includes('--json') && !jsonWritten) emitJson({ error: { code: code === 2 ? 'unavailable' : 'failed', message } }, 'command', code === 2 ? 'unavailable' : 'failed');
+function fail(message: string, code: 1 | 2 | 5 = 2): never {
+  if (process.argv.includes('--json') && !jsonWritten) {
+    const [errCode, outcome] = code === 5 ? ['invalid-usage', 'invalid'] : code === 2 ? ['unavailable', 'unavailable'] : ['failed', 'failed'];
+    emitJson({ error: { code: errCode, message } }, 'command', outcome);
+  }
   console.error(`sitelooper: ${message}`);
   process.exit(code);
 }
@@ -581,7 +585,7 @@ async function main(): Promise<void> {
   // token accounting, so it composes with --json (JSON stays clean on stdout).
   const onProgress = verbose || flags.has('progress') ? (m: string) => console.error(`  · ${m}`) : undefined;
 
-  if (flags.has('force')) fail('--force was split: use --allow-demoted to permit a demoted pin, or --overwrite-spec to replace your spec', 2);
+  if (flags.has('force') && command !== 'init') fail('--force was split: use --allow-demoted to permit a demoted pin, or --overwrite-spec to replace your spec', 2);
   let instructionText: string | undefined;
   if (flags.has('instruction-file') || flags.has('stdin')) {
     if (!['do', 'assert', 'rerecord'].includes(command)) fail('--instruction-file and --stdin are supported by do, assert and rerecord', 2);
@@ -601,11 +605,15 @@ async function main(): Promise<void> {
 
   // Commands that don't need (or must not start) a daemon:
   if (command === 'init') {
-    const file = path.resolve('sitelooper.config.json');
-    const config = { vars: {}, requiredVars: [], outputDir: 'tests/sitelooper', snapshotFile: '.sitelooper/procedures.json', verificationRuns: 3, fixtureIsolation: false, playwright: {} };
-    fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { flag: 'wx' });
-    if (json) emitJson({ file, config }, 'project', 'created');
-    else console.log(`created ${file}; configure resetCommand or fixtureIsolation before build`);
+    let result;
+    try {
+      result = runInit(process.cwd(), { force: flags.has('force') });
+    } catch (err) {
+      if (err instanceof InitExistsError) fail(err.message, 5);
+      throw err;
+    }
+    if (json) emitJson({ file: result.file, config: result.config, detected: result.detected, remaining: result.remaining }, 'project', 'created');
+    else for (const line of initReport(result)) console.log(line);
     return;
   }
   if (command === 'flow' && positional[0] === 'export') {
@@ -1548,7 +1556,7 @@ async function listSessions(json: boolean): Promise<void> {
   else for (const r of rows) console.log(`${r.session}  ${r.running ? `running (pid ${r.pid})` : 'stopped'}`);
 }
 
-main().catch((err) => fail(err?.message ?? String(err)));
+main().catch((err) => fail(err?.message ?? String(err), err instanceof ProjectConfigError ? 5 : 2));
 
 // --- post-session repair (SLOW MODE) ---
 

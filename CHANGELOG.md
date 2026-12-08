@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### dx-e
+- Config `isolation`: `"fixtures"` or `{ "reset": "<command>" }`; `resetCommand` / `fixtureIsolation` still work, and giving conflicting forms is an invalid-config error (exit 5).
+- Config `vars` values may be `{ "value"?, "required"? }`; `required` merges into `requiredVars`.
+- `init` detects the Playwright config, its `baseURL` and a reset/seed npm script, writes `isolation`, `bundleDir` and `vars`, and prints what it found and what is left. An existing config is exit 5; `--force` overwrites. `--json` lists `detected`.
+- A bare generic key (`SITELOOPER_API_KEY` or config `apiKey`) with no provider named now selects `openrouter` instead of `zhipu`; set `SITELOOPER_PROVIDER=zhipu` to keep the old behaviour. `doctor` says so.
+
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the
   clean runs, the compiled spec is run again with one gesture withheld per run, and each of those

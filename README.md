@@ -442,9 +442,8 @@ Every field resolves in the order **flag > env > config file > preset**: `--prov
 `sitelooper config set <key> <value>`, which writes `~/.sitelooper/config.json`. Prefer env for
 the key.
 
-- **No provider named.** A Z.ai key keeps `zhipu`. Otherwise `OPENROUTER_API_KEY` selects
-  `openrouter`, a generic `SITELOOPER_API_KEY` goes to `zhipu`, and with no key at all the
-  default is `openrouter`. `sitelooper doctor` prints the choice and the reason.
+- **No provider named.** A Z.ai key keeps `zhipu`. Otherwise the default is `openrouter`, including
+  with a generic `SITELOOPER_API_KEY` (set `SITELOOPER_PROVIDER=zhipu` to send that key to Z.ai). `sitelooper doctor` prints the choice and the reason.
 - **Routing pin.** With its default model, the `openrouter` preset sends
   `{"provider":{"only":["DeepSeek"]}}`, which is the backend the benchmark prices assume.
   `SITELOOPER_EXTRA_BODY` replaces it, and `'{}'` turns it off. `SITELOOPER_FALLBACK_EXTRA_BODY`

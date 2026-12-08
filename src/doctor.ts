@@ -28,6 +28,14 @@ function playwrightVersion(): string {
   }
 }
 
+/** The provider line: the choice, why, and how to pick zhipu when only a generic key chose openrouter. */
+export function providerDetail(config: { provider: string; baseUrl: string; providerSource?: string }): string {
+  const source = config.providerSource ?? 'default';
+  const base = `${config.provider} at ${config.baseUrl} (${source})`;
+  const genericOnly = config.provider === 'openrouter' && /SITELOOPER_API_KEY|config file has an apiKey/.test(source);
+  return genericOnly ? `${base}. Only a generic key is set, so it goes to openrouter; to use a Z.ai key set SITELOOPER_PROVIDER=zhipu` : base;
+}
+
 export async function runDoctor(json: boolean): Promise<number> {
   const checks: Check[] = [];
 
@@ -79,7 +87,7 @@ export async function runDoctor(json: boolean): Promise<number> {
     checks.push({
       name: 'provider',
       status: 'ok',
-      detail: `${config.provider} at ${config.baseUrl} (${config.providerSource ?? 'default'})`,
+      detail: providerDetail(config),
     });
     checks.push({
       name: 'model',

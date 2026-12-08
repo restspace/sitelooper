@@ -10,6 +10,7 @@ import {
   resolveProviderConfig,
   writeGlobalConfig,
 } from '../src/agent/llm.js';
+import { providerDetail } from '../src/doctor.js';
 import { SessionState } from '../src/daemon/state.js';
 
 const ENV_VARS = [
@@ -91,15 +92,28 @@ describe('provider resolution', () => {
     expect(cfg.extraBody).toBeUndefined();
   });
 
-  it('a generic key with no provider named keeps going to zhipu, as it always has', () => {
+  it('a generic key with no provider named selects openrouter; SITELOOPER_PROVIDER=zhipu opts back', () => {
     process.env.SITELOOPER_API_KEY = 'generic';
+    expect(resolveProviderConfig().provider).toBe('openrouter');
+    expect(resolveProviderConfig().providerSource).toContain('SITELOOPER_PROVIDER=zhipu');
+    process.env.SITELOOPER_PROVIDER = 'zhipu';
     expect(resolveProviderConfig().provider).toBe('zhipu');
+    delete process.env.SITELOOPER_PROVIDER;
     delete process.env.SITELOOPER_API_KEY;
     writeGlobalConfig({ apiKey: 'from-file' });
-    expect(resolveProviderConfig().provider).toBe('zhipu');
-    // ...but OPENROUTER_API_KEY beats a generic key: it names its provider.
-    process.env.OPENROUTER_API_KEY = 'sk-or-test';
     expect(resolveProviderConfig().provider).toBe('openrouter');
+    // A Z.ai key still wins over a generic key.
+    process.env.GLM_API_KEY = 'glm-key';
+    expect(resolveProviderConfig().provider).toBe('zhipu');
+  });
+
+  it('doctor says how to choose zhipu only when a generic key alone chose openrouter', () => {
+    process.env.SITELOOPER_API_KEY = 'generic';
+    expect(providerDetail(resolveProviderConfig())).toContain('SITELOOPER_PROVIDER=zhipu');
+    delete process.env.SITELOOPER_API_KEY;
+    process.env.OPENROUTER_API_KEY = 'sk-or-test';
+    expect(providerDetail(resolveProviderConfig())).not.toContain('SITELOOPER_PROVIDER=zhipu');
+    expect(providerDetail(resolveProviderConfig())).toContain('OPENROUTER_API_KEY is set');
   });
 
   it("another provider's own key does not choose it; SITELOOPER_PROVIDER does", () => {
