@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### dx-a1
+- New `.spec.ts` scaffold, both styles and `--standalone`: five lines,
+  `import { test, expect } from './<name>.flow'` and `test('<name>', async ({ flow }) => { const outputs = await flow.run(); })`.
+  The flow module now ends with a Playwright `test` extended with a `flow` fixture, and re-exports
+  `expect`. The fixture sets the test timeout to `BUDGET_MS`, applies the recorded browser as
+  fixture defaults (a `test.use` in the spec still overrides them; the project config's `use` does
+  not), attaches `sitelooper-drift` after the test, and exposes `flow.run(vars?, options?)`,
+  `flow.drift`, `flow.warnings`, `flow.echoed` and `flow.steps`. A `--standalone` file's fixture
+  keeps no run record and attaches nothing. Every earlier export (`createFlowRun`, `runFlow`,
+  `steps`, `BUDGET_MS`, `RECORDED_USE`, `Vars`, `Outputs`, ...) stays, so a 0.8 scaffold keeps
+  compiling and passing. Existing `.spec.ts` files are not rewritten.
+- A flow input whose environment variable is unset or empty no longer fails the run: the fixture
+  uses `process.env.RUNID || freshVar('runid')`, where `freshVar` returns `ci`, the time in base 36
+  and a random suffix (letters and digits only). An input set to only whitespace still fails with
+  "missing required flow input". The new exports are `freshVar`, `varsFromEnv` and `FlowFixture`.
+  `build`, `check` and readiness pass explicit values as before.
+
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the
   clean runs, the compiled spec is run again with one gesture withheld per run, and each of those

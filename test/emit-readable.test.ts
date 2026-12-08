@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { emitReadableFlowFile, emitStandaloneSpecFile, NO_FALLBACK_WARNING } from '../src/spec/emit-readable.js';
 import { emitSpecFile } from '../src/spec/emit.js';
+import { scaffold08 } from './fixture/scaffold-08.js';
 import { findStepAnchor } from '../src/spec/check.js';
 import { isReadableFlowFile, readableSource, readableSpecHash } from '../src/spec/lift.js';
 import type { SpecFlow, SpecSegment, SpecStep } from '../src/spec/ir.js';
@@ -94,9 +95,42 @@ describe('the Snipe-IT pilot', () => {
     expect(emit(JSON.parse(JSON.stringify(SNIPEIT))).source).toBe(out.source);
   });
 
-  it('type-checks against @playwright/test together with the unchanged runtime scaffold', () => {
+  it('type-checks against @playwright/test together with the shared scaffold', () => {
     expect(typeErrors({ 'asset-checkout.flow.ts': out.source, 'asset-checkout.spec.ts': emitSpecFile(SNIPEIT) })).toEqual([]);
   }, 60_000);
+
+  it('still type-checks a spec scaffolded by 0.8 (createFlowRun, runFlow, steps, BUDGET_MS, RECORDED_USE)', () => {
+    expect(typeErrors({ 'asset-checkout.flow.ts': out.source, 'asset-checkout.spec.ts': scaffold08('asset-checkout', "{ runid: process.env['RUNID'] ?? '' }") })).toEqual([]);
+  }, 60_000);
+
+  it('puts the fixture above the first @step marker, so a frame in it is never anchored to a step', () => {
+    const at = out.source.indexOf('const flowTest = test.extend');
+    expect(at).toBeGreaterThan(out.source.indexOf('export const steps = {'));
+    expect(at).toBeLessThan(out.source.indexOf('// @step '));
+    const line = out.source.slice(0, out.source.indexOf('runFlow(page, { ...varsFromEnv()')).split('\n').length;
+    expect(findStepAnchor(out.source, line)).toBeNull();
+  });
+
+  it('fills an unset input with a fresh alphanumeric value, and still refuses one that is only whitespace', async () => {
+    const mod = await load(out.source, 'snipeit-env');
+    const saved = process.env.RUNID;
+    try {
+      delete process.env.RUNID;
+      const a = mod.varsFromEnv().runid as string;
+      expect(a).toMatch(/^ci[a-z0-9]{10,}$/);
+      process.env.RUNID = '';
+      expect(mod.varsFromEnv().runid).toMatch(/^ci[a-z0-9]+$/);
+      expect(mod.freshVar('runid')).not.toBe(mod.freshVar('runid'));
+      process.env.RUNID = 'r42';
+      expect(mod.varsFromEnv()).toEqual({ runid: 'r42' });
+      process.env.RUNID = '   ';
+      expect(mod.varsFromEnv()).toEqual({ runid: '   ' });
+      await expect(mod.runFlow({ goto: async () => {} }, mod.varsFromEnv())).rejects.toThrow(/missing required flow inputs?: RUNID/);
+    } finally {
+      if (saved === undefined) delete process.env.RUNID;
+      else process.env.RUNID = saved;
+    }
+  });
 
   it('carries the header, marker and source line every tool detects it by', () => {
     const head = out.source.split('\n').slice(0, 4);
@@ -620,9 +654,15 @@ describe('standalone readable files', () => {
   it('type-checks with its standalone scaffold, which has no run record', async () => {
     const { spec, handed } = await load();
     const scaffold = emitStandaloneSpecFile(spec, 'asset-checkout.flow');
-    expect(scaffold).toContain("import { runFlow, BUDGET_MS, RECORDED_USE } from './asset-checkout.flow';");
-    expect(scaffold).toContain("const outputs = await runFlow(page, { runid: process.env['RUNID'] ?? '' });");
-    expect(scaffold).not.toMatch(/createFlowRun|drift/);
+    // The same five lines as a generated file's scaffold: the fixture is plain Playwright.
+    expect(scaffold).toBe(emitSpecFile(spec));
+    expect(scaffold).toContain("import { test, expect } from './asset-checkout.flow';");
+    expect(scaffold).toContain('const outputs = await flow.run();');
+    // The standalone fixture keeps no run record and attaches nothing sitelooper reads.
+    const fixture = handed.slice(handed.indexOf('export function freshVar'));
+    expect(fixture).not.toMatch(/createFlowRun|drift|SITELOOPER_TARGET_URL/);
+    expect(fixture).toContain("return { runid: process.env.RUNID || freshVar('runid') };");
+    expect(fixture).toContain('export { flowTest as test, expect };');
     expect(typeErrors({ 'asset-checkout.flow.ts': handed, 'asset-checkout.spec.ts': scaffold })).toEqual([]);
   }, 60_000);
 });

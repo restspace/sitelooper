@@ -47,6 +47,7 @@ import { consumedReportedOutputs, recordedStandIn } from '../skills/flow.js';
 import { candidateSources, matcherSource, observationSources, stringSource } from './locators.js';
 import { commitIndex, unmeasuredPreconditionDiagnostic, type SpecFlow, type SpecSegment, type SpecStep } from './ir.js';
 import { diagnosticNote, formatDiagnostic, type Diagnostic } from './diagnostics.js';
+import { flowFixtureLines, flowSpecScaffold } from './fixture.js';
 
 export interface EmitOptions {
   /** Tier 2, no runtime. The only tier this module emits. */
@@ -1646,14 +1647,19 @@ function neededHelpers(body: string, perFlow: { token: string; source: string[] 
  * and a project that runs the flow on a phone on purpose must not have it
  * silently reset to the recording's desktop window.
  */
-function recordedBrowserLines(profile: BrowserProfile): string[] {
-  const use = {
+/** A recorded browser as Playwright Test options (RECORDED_USE, and the flow fixture's defaults). */
+function recordedUse(profile: BrowserProfile): Record<string, unknown> {
+  return {
     viewport: profile.viewport,
     ...(profile.deviceScaleFactor !== undefined ? { deviceScaleFactor: profile.deviceScaleFactor } : {}),
     ...(profile.isMobile !== undefined ? { isMobile: profile.isMobile } : {}),
     ...(profile.hasTouch !== undefined ? { hasTouch: profile.hasTouch } : {}),
     ...(profile.userAgent !== undefined ? { userAgent: profile.userAgent } : {}),
   };
+}
+
+function recordedBrowserLines(profile: BrowserProfile): string[] {
+  const use = recordedUse(profile);
   return [
     '/**',
     ` * The browser this flow was recorded in${profile.device ? ` (${profile.device})` : ''}. Layout-dependent locators`,
@@ -1661,7 +1667,7 @@ function recordedBrowserLines(profile: BrowserProfile): string[] {
     ' * runFlow compares the page it is given and says so in run.warnings when it differs.',
     ' */',
     `export const RECORDED_BROWSER: BrowserProfile = ${JSON.stringify(profile)};`,
-    '/** RECORDED_BROWSER as Playwright Test options: the generated spec calls `test.use(RECORDED_USE)`. */',
+    '/** RECORDED_BROWSER as Playwright Test options: the `flow` fixture defaults (a 0.8 spec calls `test.use(RECORDED_USE)`). */',
     `export const RECORDED_USE = ${JSON.stringify(use)};`,
   ];
 }
@@ -5184,8 +5190,8 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
     " * expectation, so a flow is budgeted per recorded step, never at the runner's",
     ' * 60s default. fwod34 (odoo, 9 flow steps, ~80 recorded steps) ran ~63s to',
     " * its 06-open before that default cut a click's retry short of the force",
-    ' * tier that replay reaches. The generated `.spec.ts` applies it with',
-    ' * `test.setTimeout(BUDGET_MS)`; your own spec can do the same or override it.',
+    ' * tier that replay reaches. The `flow` fixture applies it (`test`, below);',
+    ' * a spec of your own can call `test.setTimeout(BUDGET_MS)` or override it.',
     ' *',
     ' * Capped, because a per-step sum is not a wall-clock anyone waits out: a',
     ' * 159-step flow summed to 79.5 minutes, longer than the bench harness\'s 600s',
@@ -5330,6 +5336,8 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
   out.push('    await publishOutputs(run);');
   out.push('  }');
   out.push('}', '');
+  // The Playwright fixture (item 5a): the module's last block, self-contained (spec/fixture.ts).
+  out.push(...flowFixtureLines({ vars: spec.vars, useKeys: Object.keys(recordedUse(spec.browser ?? DEFAULT_BROWSER_PROFILE)), runRecord: true }), '');
 
   return { source: out.join('\n'), warnings, diagnostics };
 }
@@ -5369,43 +5377,8 @@ export function budgetMs(spec: SpecFlow): number {
 }
 
 export function emitSpecFile(spec: SpecFlow): string {
-  const varFields = spec.vars.map((v) => `${key(v)}: process.env[${q(envName(v))}] ?? ''`).join(', ');
   const filename = spec.name.replace(/[^A-Za-z0-9._-]+/g, '_') || 'flow';
-  return [
-    "import { test } from '@playwright/test';",
-    `import { createFlowRun, runFlow, steps, BUDGET_MS, RECORDED_USE } from './${filename}.flow';`,
-    '',
-    `// The browser the flow was recorded in${spec.browser?.device ? ` (${spec.browser.device})` : ''}. To run it at another size, replace this`,
-    "// with your own options (e.g. `test.use({ ...devices['Pixel 7'] })`): layout-dependent locators may",
-    '// then miss, and runFlow reports the difference in run.warnings.',
-    'test.use(RECORDED_USE);',
-    '',
-    `test(${q(spec.name)}, async ({ page }) => {`,
-    '  // One test runs the whole flow: budget it by its recorded steps, not the 60s default.',
-    '  test.setTimeout(BUDGET_MS);',
-    '  const run = createFlowRun();',
-    '  try {',
-    `    const outputs = await runFlow(page, ${varFields ? `{ ${varFields} }` : '{}'}, {`,
-    '      run,',
-    '      // Set SITELOOPER_TARGET_URL to an absolute URL, or a path resolved through project baseURL.',
-    '      startUrl: process.env.SITELOOPER_TARGET_URL,',
-    '    });',
-    '    // Add your own assertions here; this file is yours and sitelooper never rewrites it.',
-    '    // `outputs` has typed keys for every value this flow can publish.',
-    '    // `steps` lets you run one generated step on its own.',
-    '    // `run.echoed` lists outputs that only echo what the flow typed or selected:',
-    '    // do not assert persistence on those without reading them somewhere else.',
-    '    void outputs;',
-    '    void steps;',
-    '  } finally {',
-    "    await test.info().attach('sitelooper-drift', {",
-    "      body: run.drift.join('\\n'),",
-    "      contentType: 'text/plain',",
-    '    });',
-    '  }',
-    '});',
-    '',
-  ].join('\n');
+  return flowSpecScaffold(spec.name, `${filename}.flow`);
 }
 
 /**

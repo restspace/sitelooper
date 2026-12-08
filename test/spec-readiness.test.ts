@@ -202,8 +202,8 @@ describe('generated browser artifact readiness', () => {
     };
     fs.writeFileSync(flowFile, emitFlowFile(spec, { tier: 'plain' }).source);
     const scaffold = emitSpecFile(spec)
-      .replace("import { test }", "import { test, expect }")
-      .replace('    void outputs;', "    expect(outputs['save.saved']).toBe(process.env.NAME);");
+      .replace('  // Your assertions.', "  expect(outputs['save.saved']).toBe(process.env.NAME);\n  // Your assertions.");
+    expect(scaffold).toContain("expect(outputs['save.saved'])");
     fs.writeFileSync(path.join(dir, 'sample.spec.ts'), scaffold);
     const result = runReadinessCheck({ flowFile, vars: { name: 'customer-{n}' }, fixtureIsolation: true });
     expect(result.blockers).toEqual([]);
