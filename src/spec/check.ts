@@ -30,6 +30,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { assertFailureKind, type AssertFailureKind } from '../execution/assert.js';
 import type { Diagnostic } from './diagnostics.js';
+import { flowSetFiles } from './flow-set.js';
 
 /** One test result from the Playwright JSON reporter, flattened. */
 export interface SpecTestRow {
@@ -527,7 +528,12 @@ export function runSpecCheck(o: SpecCheckOptions): SpecCheckResult {
   if (o.isolated) {
     checkedFlow = path.join(work, path.basename(flowFile));
     checkedSpec = path.join(work, path.basename(specSrc));
-    fs.copyFileSync(flowFile, checkedFlow);
+    // The whole flow set: a split flow imports its data file and its runtime (flow-set.ts).
+    for (const file of flowSetFiles(flowFile)) {
+      const copy = path.join(work, path.relative(dir, file));
+      fs.mkdirSync(path.dirname(copy), { recursive: true });
+      if (fs.existsSync(file)) fs.copyFileSync(file, copy);
+    }
     fs.copyFileSync(specSrc, checkedSpec);
   }
   const reportFile = path.join(work, 'pw-report.json');

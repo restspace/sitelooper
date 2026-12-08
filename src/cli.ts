@@ -35,6 +35,7 @@ import { InitExistsError, initReport, runInit } from './cli/init.js';
 import { exportFlowBundle } from './spec/index.js';
 import { resolveRerecordInput, stageRerecordInput, persistRerecordInput, recompileAfterRerecord } from './spec/rerecord-input.js';
 import { isReadableFlowFile } from './spec/lift.js';
+import { readFlowSource, writeFlowSet } from './spec/flow-set.js';
 import { readableRepairRefusal } from './spec/repair.js';
 import {
   backupFlowFile,
@@ -1310,6 +1311,8 @@ async function compileCommand(positional: string[], flags: Map<string, string | 
       console.error(`re-record the step(s) with the fix command above${onlyDemoted ? ', or pass --allow-demoted to compile the demoted or unproven pin anyway' : ''}.`);
     } else {
       console.log(`flow: ${result.flowFile}${result.style === 'readable' ? ' (readable style)' : ''}`);
+      if (result.dataFile) console.log(`data: ${result.dataFile}\nruntime: ${result.runtimeFile}`);
+      for (const removed of result.removedRuntimes ?? []) console.log(`removed: ${removed} (no flow uses it)`);
       console.log(result.specFile ? `spec: ${result.specFile}` : 'spec: unchanged (already exists — pass --overwrite-spec to overwrite)');
     }
     // Anything the emitter said that no diagnostic above already carries.
@@ -1800,7 +1803,8 @@ async function repairFlowCommand(
   if (!file) fail('usage: repair <name.flow.ts> [--var k=v ...] [--out <file>] [--converge <n>] [--reset-cmd "<cmd>"] [--dry-run] [--model M] [--json]', 5);
   let source: string;
   try {
-    source = fs.readFileSync(file, 'utf8');
+    // A split runtime flow is read with its data file (flow-set.ts).
+    source = readFlowSource(file);
   } catch (err) {
     return fail(`could not read ${file}: ${(err as Error).message}`, 5);
   }
@@ -2165,7 +2169,7 @@ async function repairFlowCommand(
   // both the FLOW constant and the generated step body.
   const emitted = emitFlowFile(finalSpec, { tier: 'plain' });
   if (proposalFile) {
-    const candidate = stageProposal(file, emitted.source);
+    const candidate = stageProposal(file, emitted.files);
     try {
       specCheck = runSpecCheck({
         ...checkOptions(flags), flowFile: candidate.flowFile,
@@ -2180,7 +2184,7 @@ async function repairFlowCommand(
       fail('the user spec changed during proposal verification; create a new proposal', 2);
     }
     const proposal = saveProposal(proposalFile, {
-      target: path.resolve(file), originalHash: sourceHash(source), source: emitted.source,
+      target: path.resolve(file), originalHash: sourceHash(source), source: candidate.source, ...(candidate.files ? { files: candidate.files } : {}),
       specFile: candidate.originalSpec, candidateFile: candidate.flowFile, candidateSpec: candidate.specFile,
       changes: changed, liveExecutions: runs.length + (specCheck.ran ? 1 : 0), verification: specCheck,
     });
@@ -2194,7 +2198,7 @@ async function repairFlowCommand(
     if (!clean) process.exit(specCheck.ran ? 4 : 2);
     return;
   }
-  fs.writeFileSync(outFile, emitted.source);
+  writeFlowSet(outFile, emitted.files);
   if (!json) {
     // A line already printed from the carried diagnostics above is not said twice.
     for (const w of emitted.warnings) if (!recipeDiagnostics.some((d) => d.line === w)) console.error(`  warning: ${w}`);

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isReadableFlowFile, liftFlowFile } from './lift.js';
 import { liftReadableFlowFile } from './index.js';
+import { flowSetEvidenceHash, readFlowSource } from './flow-set.js';
 import type { SpecFlow } from './ir.js';
 import { assertionCounts } from './ir.js';
 import { envName, runSpecCheck, inputEnvCollisions, removeCheckWorkspace, type SpecCheckOptions, type SpecCheckResult } from './check.js';
@@ -193,9 +194,10 @@ function metadata(source: string, name: string): string[] {
   try { const value: unknown = JSON.parse(match[1]); return Array.isArray(value) && value.every((v) => typeof v === 'string') ? value : []; } catch { return []; }
 }
 
+/** Every file of the flow set (flow, spec, then data and runtime when split: flow-set.ts) in one hash. */
 export function artifactHash(flowFile: string, specFile?: string): string {
   const spec = specFile ?? flowFile.replace(/\.flow\.ts$/, '.spec.ts');
-  return hash(fs.readFileSync(flowFile, 'utf8') + '\0' + fs.readFileSync(spec, 'utf8'));
+  return flowSetEvidenceHash(flowFile, spec);
 }
 
 /**
@@ -253,7 +255,8 @@ export function runReadinessCheck(o: ReadinessOptions, check: typeof runSpecChec
     }
     report.negativeArtifactHash = artifactHash(flowFile, path.resolve(o.negativeSpec));
   }
-  const source = fs.readFileSync(flowFile, 'utf8');
+  // A split runtime flow is read with its data file, which carries FLOW (flow-set.ts).
+  const source = readFlowSource(flowFile);
   const generatedInputs = metadata(source, 'requiredInputNames');
   const generatedSteps = metadata(source, 'flowStepIds');
   const requiredEnv = metadata(source, 'requiredEnvNames');

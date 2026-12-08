@@ -42,6 +42,22 @@
 - Exit code 5 (`invalid-usage`) for the new usage errors (record/save arguments, `--no-export`
   without `--save-flow`, an invalid session name).
 
+### dx-a1b
+- A runtime-style compile now writes three files instead of one ~16k-line `.flow.ts`:
+  `<name>.flow.ts` (the step code and exports), `<name>.flow.data.ts` (`export const FLOW`), and
+  `_sitelooper/runtime-<hash8>.ts` in the output directory (the execution engine, named by the
+  hash of its text and shared by every flow compiled with the same engine). Compile writes the
+  runtime file when it is absent and removes runtime files that no `.flow.ts` in the directory
+  imports any more. The set still needs only `@playwright/test`, type-checks without
+  `@types/node`, and runs in CommonJS and ESM (`"type": "module"`) Playwright projects. Exports
+  are unchanged, so specs scaffolded by 0.8 keep working.
+- Lift, `check`, `check --ready` (evidence now hashes every file of the set), `repair` and its
+  proposals (staged and applied as a set; `repair apply` refuses when any file changed),
+  `rerecord` and `--faults` read the set. A 0.8 single-file `.flow.ts` still lifts, checks and
+  repairs; recompiling, repairing or re-recording it writes the new layout. The `.spec.ts` is
+  never touched. Compile refuses to overwrite a `.flow.data.ts` or runtime file it did not write,
+  and a readable recompile over a runtime set removes the set's data file.
+
 ### Failure detection
 - `build --faults` and `check --ready --faults [step|all]` add fault runs to readiness: after the
   clean runs, the compiled spec is run again with one gesture withheld per run, and each of those

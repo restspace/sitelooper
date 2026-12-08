@@ -39,6 +39,7 @@ import { runReadinessCheck } from '../src/spec/readiness.js';
 import { recompileAfterRerecord, resolveRerecordInput } from '../src/spec/rerecord-input.js';
 import { readableRepairRefusal } from '../src/spec/repair.js';
 import type { SpecCheckResult } from '../src/spec/check.js';
+import { readFlowSource } from '../src/spec/flow-set.js';
 
 const dirs: string[] = [];
 const saved: Record<string, string | undefined> = {};
@@ -151,7 +152,8 @@ describe('style selection on compile', () => {
     expect(compileFlow(p.bundle, { outDir: p.out, style: 'runtime' }).style).toBe('runtime');
     expect(flowFileStyle(read(file))).toBe('runtime');
     expect(compileFlow(p.bundle, { outDir: p.out, defaultStyle: 'readable' }).style).toBe('runtime');
-    expect(read(file)).toContain('@sitelooper-flow-begin');
+    // The runtime layout is a set: FLOW lives in the data file (flow-set.ts).
+    expect(readFlowSource(file)).toContain('@sitelooper-flow-begin');
   });
 
   it('the project default applies to a new file only, and runtime stays the default', () => {
