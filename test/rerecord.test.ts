@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { commandHelpText } from '../src/cli/help.js';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -332,7 +333,7 @@ describe('cli: rerecord command', () => {
   const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
 
   it('documents the command in USAGE', () => {
-    expect(cliSource).toContain('rerecord <flow> <step-id>');
+    expect(commandHelpText('rerecord')).toContain('rerecord <flow> <step-id>');
   });
 
   it('accepts --instruction and --runs as value flags', () => {

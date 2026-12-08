@@ -72,7 +72,7 @@ in the client stops waiting, but the session's daemon finishes the instruction i
 
 ## Safety rules
 
-- Credentials go in instructions only as markers: `{{env:NAME}}` and `{{totp:NAME}}`. Never put a
+- <!-- fragment:credentials -->**Credentials as markers, in single quotes.** Write `{{env:NAME}}` (or `{{totp:NAME}}` for a one-time code) exactly, inside SINGLE quotes in the shell, and export the values before the session starts. Never `$NAME`: the shell would expand it inside double quotes and the secret itself would be recorded.<!-- /fragment:credentials --> Never put a
   secret value in an instruction. The user exports the values in the environment that starts the server.
 - Tool arguments cannot set a reset command. `build_start`, `check`, `repair_propose` and `rerecord` use `resetCommand`
   from `sitelooper.config.json`. If you start the server with `SITELOOPER_MCP_ALLOW_RESET_CMD=1`,

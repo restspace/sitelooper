@@ -37,6 +37,8 @@ export function aliasLegacyEnv(): void {
       }
     }
   }
+  // User-facing name: SITELOOPER_PROCEDURES_DIR is the same store as SITELOOPER_SKILLS_DIR.
+  if (process.env.SITELOOPER_PROCEDURES_DIR) process.env.SITELOOPER_SKILLS_DIR = process.env.SITELOOPER_PROCEDURES_DIR;
 }
 
 export function rootDir(): string {

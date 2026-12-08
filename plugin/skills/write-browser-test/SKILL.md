@@ -36,17 +36,13 @@ Split the journey into **one logical, verifiable outcome per step**, each ending
 
 Rules that decide whether the recording compiles well:
 
-- **Credentials as markers, in single quotes.** Write `{{env:NAME}}` (or `{{totp:NAME}}` for a
-  one-time code) exactly, inside SINGLE quotes in the shell, and have the user export the values.
-  Never `$NAME`: the shell would expand it and the secret would reach the recording.
+- <!-- fragment:credentials -->**Credentials as markers, in single quotes.** Write `{{env:NAME}}` (or `{{totp:NAME}}` for a one-time code) exactly, inside SINGLE quotes in the shell, and export the values before the session starts. Never `$NAME`: the shell would expand it inside double quotes and the secret itself would be recorded.<!-- /fragment:credentials -->
 - **Values in the instruction text.** A name, amount or date written in the instruction becomes a
   parameter. Declare the value that must differ between runs with `var runid=demo`; every `demo` in
-  later instructions becomes a `{{runid}}` slot, so each test run creates fresh records. Write the
-  run id as its own word or segment (`Speaker demo`, `ops-demo@example.com`); inside a word
-  (`speakerdemo`) it is not recognised. Never leave fields for the agent to fill with test data it
+  later instructions becomes a `{{runid}}` slot, so each test run creates fresh records. 
+  <!-- fragment:runid -->Write the run id as its own word or segment (`Speaker r1`, `test.r1@example.com`, `test-speaker-r1`), never glued inside a word (`testspeakerr1`): inside a word it is not recognised and stays the first run's value.<!-- /fragment:runid --> Never leave fields for the agent to fill with test data it
   makes up: a value the instruction did not state is recorded as a fixed literal.
-- **One outcome per `do`.** Don't pack unrelated checks into one instruction. Put navigation on
-  `open`, which needs no model.
+- **One outcome per `do`.** <!-- fragment:one-outcome -->Record one logical, verifiable outcome per `do`; do not pack unrelated checks into one instruction. Put deterministic sub-actions (navigation, screenshots, spot-checks) on `open`, `peek` and `screenshot`, which need no model.<!-- /fragment:one-outcome -->
 - **Assertions you want enforced** go in `assert` with the expected value written in the sentence:
   `assert "the ticket list shows 'demo Bench' with status Open"`. A recorded assert can't be skipped
   and has no recovery: it fails the test when it does not hold.
@@ -92,7 +88,7 @@ npx playwright test tests/sitelooper/ticket.spec.ts
 three clean, retry-free runs with every step executed, no skip and no locator fallback deciding
 what a run acts on. Evidence goes to `<name>.readiness.json`.
 
-- Exit `0`: ready. Exit `4`: the spec or readiness failed. Exit `3`: replay did not converge.
+- <!-- fragment:exit-codes -->Exit codes: `0` success; `1` agent or recording failure (an instruction failed or was blocked); `2` unavailable (missing browser, model key, Playwright, network or setup); `3` replay did not converge; `4` compiled spec or readiness failed; `5` invalid usage (unknown or missing argument or flag, bad value, invalid config).<!-- /fragment:exit-codes -->
 - A refusal prints a diagnostic with a code (for example `needs-rerecord`, `demoted-pin`,
   `omitted-work`, `cut-procedure`) and the exact command that fixes it. Run that command; don't
   hand-edit the generated `.flow.ts`.
