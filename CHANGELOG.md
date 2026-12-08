@@ -16,6 +16,8 @@
   `--dry-run` and `--no-check-spec` are removed and exit 5.
 - New exit code 5 means invalid usage. Several errors that exited 2 now exit 5. Exit 2 now means
   only "unavailable".
+- `compile` and `build` exit 1, not 2, when they refuse a recording or a step is not compilable.
+  Scripts that read exit 2 as "refused" should check for 1.
 - A bare generic key (`SITELOOPER_API_KEY` or config `apiKey`) now selects `openrouter`. Set
   `SITELOOPER_PROVIDER=zhipu` for the old behaviour.
 - `skills` is now `procedures` (alias kept). `check --ready` is also `verify`. `script` and
