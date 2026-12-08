@@ -571,7 +571,8 @@ describe('cli: repair command wiring', () => {
   it('never writes the .spec.ts — only the owned .flow.ts', () => {
     const body = cliSource.slice(cliSource.indexOf('async function repairFlowCommand'));
     expect(body).not.toMatch(/emitSpecFile|\.spec\.ts'/);
-    expect(body).toMatch(/fs\.writeFileSync\(outFile, emitted\.source\)/);
+    // A runtime flow is written as its set (flow-set.ts writeFlowSet): flow, data and runtime, never the spec.
+    expect(body).toContain('writeFlowSet(outFile, emitted.files)');
   });
 });
 
@@ -1347,7 +1348,7 @@ describe('cli: --check-spec and the check command', () => {
   });
 
   it('runs the check AFTER the file is written, and does not un-write it on failure', () => {
-    const write = cliSource.indexOf('fs.writeFileSync(outFile, emitted.source);');
+    const write = cliSource.indexOf('writeFlowSet(outFile, emitted.files);');
     const check = cliSource.indexOf("if (!flags.has('no-check-spec')) {");
     expect(write).toBeGreaterThan(0);
     expect(check).toBeGreaterThan(write);

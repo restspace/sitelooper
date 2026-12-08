@@ -109,6 +109,12 @@ export function liftFlowFile(source: string): { spec: SpecFlow; version: 1 | 2 }
   if (beginIdx === -1 && endIdx === -1 && isReadableFlowFile(source)) {
     throw new LiftError('this is a readable-style flow file: it carries no FLOW constant, and its recording is read from the bundle its "// @sitelooper-source" line names (liftReadableFlowFile)');
   }
+  // A split runtime flow (flow-set.ts) carries FLOW in the data file it imports;
+  // readFlowSource appends that file, so reaching here means it is not there.
+  const dataImport = /^import \{ FLOW \} from '(\.\/[^'\r\n]+)';/m.exec(source);
+  if (beginIdx === -1 && endIdx === -1 && dataImport) {
+    throw new LiftError(`this flow file reads its FLOW constant from ${dataImport[1]}.ts, which was not found beside it (or the flow file was read without it); recompile the flow to regenerate it`);
+  }
   if (beginIdx === -1 && endIdx === -1) {
     throw new LiftError(
       `neither "${BEGIN_MARKER}" nor "${END_MARKER}" found: this does not look like a sitelooper-generated .flow.ts`,

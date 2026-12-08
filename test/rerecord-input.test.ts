@@ -8,6 +8,7 @@ import { compileFlow, exportFlowBundle, loadFlowBundle } from '../src/spec/index
 import { persistRerecordInput, resolveRerecordInput, stageRerecordInput } from '../src/spec/rerecord-input.js';
 import { FINGERPRINT_DIMS } from '../src/execution/fingerprint.js';
 import { ComponentStore, seedRecipeId, seedRecipes, snapshotRecipes, type Recipe } from '../src/skills/components.js';
+import { readFlowSource } from '../src/spec/flow-set.js';
 
 const dirs: string[] = [];
 const originalSkillsDir = process.env.SITELOOPER_SKILLS_DIR;
@@ -99,17 +100,17 @@ describe('rerecord artifact input', () => {
     const userSpec = compiled.specFile!;
     fs.appendFileSync(userSpec, '\n// user assertion\n');
     const userSource = fs.readFileSync(userSpec, 'utf8');
-    const original = fs.readFileSync(compiled.flowFile!, 'utf8');
+    const original = readFlowSource(compiled.flowFile!);
 
     const input = resolveRerecordInput(compiled.flowFile!);
     expect(input.kind).toBe('compiled');
     const staged = stageRerecordInput(input, input.flow);
     repin(staged);
     expect(persistRerecordInput(input, staged, false).wrote).toBe(false);
-    expect(fs.readFileSync(compiled.flowFile!, 'utf8')).toBe(original);
+    expect(readFlowSource(compiled.flowFile!)).toBe(original);
 
     expect(persistRerecordInput(input, staged, true).wrote).toBe(true);
-    expect(fs.readFileSync(compiled.flowFile!, 'utf8')).toContain('s_new');
+    expect(readFlowSource(compiled.flowFile!)).toContain('s_new');
     expect(fs.readFileSync(userSpec, 'utf8')).toBe(userSource);
   });
 
@@ -163,13 +164,13 @@ describe('rerecord of a compiled input: the page fingerprint', () => {
   it('keeps the file\'s vector: no change line, and the FLOW is byte-equal', () => {
     const dir = temp();
     const file = compiledWithFingerprint(dir);
-    const original = fs.readFileSync(file, 'utf8');
+    const original = readFlowSource(file);
     const input = resolveRerecordInput(file);
     expect(input.skills![0].preconditions.fingerprint).toEqual(vector(4));
     const staged = stageRerecordInput(input, input.flow);
     const persisted = persistRerecordInput(input, staged, true);
     expect(persisted).toMatchObject({ wrote: true, recipeChanges: [], diagnostics: [] });
-    expect(flowRegion(fs.readFileSync(file, 'utf8'))).toBe(flowRegion(original));
+    expect(flowRegion(readFlowSource(file))).toBe(flowRegion(original));
   });
 
   it('adopts the vector a re-recorded skill measured, and says so', () => {
@@ -226,7 +227,7 @@ describe('rerecord of a compiled input: the recipe snapshot', () => {
     expect(persisted.wrote).toBe(true);
     expect(persisted.recipeChanges).toEqual([`recipes: monaco/set-value ${seedRecipeId('monaco', 'set-value')} -> r_learn1`]);
     expect(persisted.diagnostics!.map((d) => d.code)).toEqual(['recipe-snapshot']);
-    const written = fs.readFileSync(file, 'utf8');
+    const written = readFlowSource(file);
     expect(flowRegion(written)).toContain('"id": "r_learn1"');
     expect(resolveRerecordInput(file).recipes!.recipes.find((r) => r.family === 'monaco' && r.intent === 'set-value')!.id).toBe('r_learn1');
   });
@@ -234,11 +235,11 @@ describe('rerecord of a compiled input: the recipe snapshot', () => {
   it('keeps an identical snapshot: no change line, and the FLOW is byte-equal', () => {
     const dir = temp();
     const file = compiledWithFill(dir);
-    const original = fs.readFileSync(file, 'utf8');
+    const original = readFlowSource(file);
     const input = resolveRerecordInput(file);
     const staged = stageRerecordInput(input, input.flow);
     const persisted = persistRerecordInput(input, staged, true, components(dir, []));
     expect(persisted).toMatchObject({ wrote: true, recipeChanges: [], diagnostics: [] });
-    expect(flowRegion(fs.readFileSync(file, 'utf8'))).toBe(flowRegion(original));
+    expect(flowRegion(readFlowSource(file))).toBe(flowRegion(original));
   });
 });

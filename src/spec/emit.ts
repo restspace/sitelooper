@@ -33,6 +33,7 @@ import { typedControls } from '../execution/facts-display.js';
  * never observed is worse than one that admits the gap.
  */
 import { EXECUTION_MODULES, executionClosure } from './runtime-source.js';
+import { splitFlowLines, type ChosenHelper, type FlowFileSet } from './emit-split.js';
 import { candidateExpr, type LocatorCandidate } from '../daemon/recorder.js';
 import { DIALOG_LINE, SLOT_LINE, TRANSIENT_LINE, popupItem, slotActs, openerWorkLines } from '../execution/expect.js';
 import { identityFields, RESOLVE_WAIT_MS, snapshotRefCandidate, structuralCandidate } from '../execution/resolve.js';
@@ -1605,16 +1606,16 @@ const HELPERS: { token: string; source: string[] }[] = [
  * its exports. A shared module may import a sibling; executionClosure carries
  * the sibling too, ahead of it, whether or not anything else names it.
  */
-function neededHelpers(body: string, perFlow: { token: string; source: string[] }[] = []): { source: string[] }[] {
+function neededHelpers(body: string, perFlow: { token: string; source: string[] }[] = []): ChosenHelper[] {
   const modules = executionClosure(EXECUTION_MODULES);
-  const shared = modules.map((m) => ({ tokens: m.tokens, source: m.source, name: m.name }));
+  const shared = modules.map((m) => ({ tokens: m.tokens, source: m.source, name: m.name, kind: 'shared' as const }));
   // Per-flow helpers (the recipe snapshot) sit between the shared modules
   // they call and the fixed helpers that read them, so a top-level `const`
   // is declared after what builds it and before what uses it.
-  const available: { tokens: string[]; source: string[]; name?: string }[] = [
+  const available: { tokens: string[]; source: string[]; name?: string; kind: ChosenHelper['kind'] }[] = [
     ...shared,
-    ...perFlow.map((h) => ({ tokens: [h.token], source: h.source })),
-    ...HELPERS.map((h) => ({ tokens: [h.token], source: h.source })),
+    ...perFlow.map((h) => ({ tokens: [h.token], source: h.source, kind: 'perFlow' as const })),
+    ...HELPERS.map((h) => ({ tokens: [h.token], source: h.source, kind: 'fixed' as const })),
   ];
   const chosen = new Set<(typeof available)[number]>();
   for (;;) {
@@ -4961,7 +4962,7 @@ function requiredEnvNames(spec: SpecFlow): string[] {
   return [...names].sort();
 }
 
-export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; warnings: string[]; diagnostics: Diagnostic[] } {
+export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; warnings: string[]; diagnostics: Diagnostic[]; files: FlowFileSet } {
   if (o.tier !== 'plain') throw new Error(`unknown emit tier ${String(o.tier)}`);
   flowNamesTotp = JSON.stringify(spec).includes('{{totp:');
   const warnings: string[] = [];
@@ -5207,7 +5208,9 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
     ' */',
     'export const DRIFT: string[] = [];',
   ];
+  const helperLines = { from: out.length, to: 0 };
   for (const helper of helpers) out.push('', ...helper.source);
+  helperLines.to = out.length;
 
   out.push('', 'function validateInputs(vars: Vars): void {', '  const missing: string[] = [];');
   for (const variable of spec.vars) {
@@ -5331,7 +5334,9 @@ export function emitFlowFile(spec: SpecFlow, o: EmitOptions): { source: string; 
   out.push('  }');
   out.push('}', '');
 
-  return { source: out.join('\n'), warnings, diagnostics };
+  // The file set compile writes (emit-split.ts): the same lines, the engine moved to a shared file.
+  const files = splitFlowLines({ lines: out, region: { begin: out.indexOf(BEGIN_MARKER), end: out.indexOf(END_MARKER) }, helpers: helperLines, chosen: helpers, fixed: HELPERS });
+  return { source: out.join('\n'), warnings, diagnostics, files };
 }
 
 /** An environment variable name for a run var, so the scaffold has something to pass. */

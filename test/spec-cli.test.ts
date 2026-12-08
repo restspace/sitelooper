@@ -50,7 +50,7 @@ describe('cli: repair reports a step whose RECORDING is the problem', () => {
     // Before the write, and before --dry-run's own report.
     const call = cliSource.indexOf('  gateRerecord();');
     expect(call).toBeGreaterThan(from);
-    expect(call).toBeLessThan(cliSource.indexOf('fs.writeFileSync(outFile, emitted.source);'));
+    expect(call).toBeLessThan(cliSource.indexOf('writeFlowSet(outFile, emitted.files);'));
     expect(call).toBeLessThan(cliSource.indexOf('if (dryRun) {'));
   });
 
