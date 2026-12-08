@@ -526,7 +526,7 @@ describe('carryFingerprints', () => {
 // one is its wiring: the same source-level approach test/spec-cli.test.ts takes
 // (importing src/cli.ts would run main()).
 describe('cli: repair command wiring', () => {
-  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
+  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8') + fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
 
   it('documents the command in USAGE', () => {
     expect(commandHelpText('repair')).toContain('repair <name.flow.ts> [--propose <proposal.json>]');
@@ -590,7 +590,7 @@ describe('mintVars', () => {
 // for every authenticated url and cannot reach a run-minted one at all. Source
 // level, like the tests above: importing src/cli.ts runs main().
 describe('in-session drain wiring', () => {
-  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
+  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8') + fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
   const serverSource = fs.readFileSync(path.resolve(__dirname, '../src/daemon/server.ts'), 'utf8');
   const protocolSource = fs.readFileSync(path.resolve(__dirname, '../src/shared/protocol.ts'), 'utf8');
   const skillsRepair = fs.readFileSync(path.resolve(__dirname, '../src/skills/repair.js'.replace('.js', '.ts')), 'utf8');
@@ -650,8 +650,8 @@ describe('in-session drain wiring', () => {
   });
 
   it('the standalone --drift path says it is the cold one', () => {
-    expect(cliSource).toContain('skills repair --drift');
-    expect(cliSource).toContain('repair <name.flow.ts> --propose');
+    expect(cliSource).toContain('repair-procedures --drift');
+    expect(cliSource).toContain('repair <name.flow.ts> [--propose');
   });
 });
 
@@ -1007,7 +1007,7 @@ describe('ticketIsNews (the converge gate rule)', () => {
 });
 
 describe('cli: --reset-cmd and the evidence codemod wiring', () => {
-  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
+  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8') + fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
 
   it('takes --reset-cmd as a value flag, so the whole shell command survives parsing', () => {
     expect(cliSource).toMatch(/'converge',\s*\n\s*'reset-cmd',/);
@@ -1335,7 +1335,7 @@ describe('spec check: run vars reach the scaffold under the name it reads', () =
 });
 
 describe('cli: --check-spec and the check command', () => {
-  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8');
+  const cliSource = fs.readFileSync(path.resolve(__dirname, '../src/cli.ts'), 'utf8') + fs.readFileSync(path.resolve(__dirname, '../src/cli/help.ts'), 'utf8');
 
   it('documents exit 4 and the check command in USAGE', () => {
     expect(commandHelpText('check')).toContain('check <name.flow.ts>');
